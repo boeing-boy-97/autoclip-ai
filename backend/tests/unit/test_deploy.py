@@ -389,7 +389,10 @@ class TestRenderBlueprint:
     @pytest.fixture(scope="class")
     @classmethod
     def data(cls) -> dict:
-        return yaml.safe_load((REPO_ROOT / "deploy" / "render.yaml").read_text())
+        # Render reads `render.yaml` from the repository root only, so that is the file that
+        # has to be correct. Reading the deploy/ copy let the root file drift without a test
+        # noticing — which is exactly how a blueprint ends up somewhere Render never looks.
+        return yaml.safe_load((REPO_ROOT / "render.yaml").read_text())
 
     def test_services_are_the_four_process_types(self, data):
         kinds = [(svc["type"], svc["name"]) for svc in data["services"]]
@@ -471,3 +474,113 @@ class TestDeployDocs:
 
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+class TestPaasDeployBlockers:
+    """The specific reasons a Render deploy failed, so none of them can come back silently."""
+
+    def test_blueprint_is_where_render_looks_for_it(self):
+        """Render reads only the root `render.yaml`. It lived in deploy/ and was never found."""
+        assert (REPO_ROOT / "render.yaml").is_file()
+        data = yaml.safe_load((REPO_ROOT / "render.yaml").read_text())
+        names = {svc["name"] for svc in data["services"]}
+        assert {"autoclip-api", "autoclip-worker", "autoclip-beat"} <= names
+
+    def test_dockerfile_pins_the_debian_release(self):
+        """An unpinned `-slim` floated to Debian 13, where libsm6 became libsm6t64."""
+        body = (BACKEND / "Dockerfile").read_text()
+        first = next(line for line in body.splitlines() if line.startswith("FROM "))
+        assert "slim" in first
+        assert "bookworm" in first or "bullseye" in first, (
+            f"base image must pin a Debian release, got: {first}"
+        )
+
+    def test_trusted_hosts_allows_the_platform_health_probe(self, monkeypatch):
+        """The probe sends `Host: localhost`; a strict TRUSTED_HOSTS answered 400, rolling back."""
+        from fastapi.testclient import TestClient
+
+        from app.core.config import get_settings
+        from app.main import create_app
+
+        monkeypatch.setenv("SECRET_KEY", base64.b64encode(b"k" * 32).decode())
+        monkeypatch.setenv("SECRET_ENCRYPTION_KEY", base64.b64encode(b"e" * 32).decode())
+        monkeypatch.setenv("PASSWORD_PEPPER", "p" * 20)
+        monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@127.0.0.1:1/none")
+        monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+        monkeypatch.setenv("TRUSTED_HOSTS", "api.example.com")
+        monkeypatch.setenv("ENVIRONMENT", "development")
+        get_settings.cache_clear()
+        try:
+            client = TestClient(create_app())
+            for host in ("localhost", "127.0.0.1", "api.example.com"):
+                response = client.get("/api/v1/health/livez", headers={"host": host})
+                assert response.status_code == 200, (host, response.status_code)
+            # A genuinely foreign host is still refused.
+            assert (
+                client.get("/api/v1/health/livez", headers={"host": "evil.example"}).status_code
+                == 400
+            )
+        finally:
+            get_settings.cache_clear()
+
+    def test_baseline_does_not_require_pgcrypto(self):
+        """gen_random_uuid() is built in since PG13; an unconditional CREATE EXTENSION broke."""
+        body = (BACKEND / "app" / "db" / "migrations" / "versions" / "0001_baseline.py").read_text()
+        upgrade_region = body.split("def upgrade()")[1]
+        head = upgrade_region.split("def downgrade()")[0]
+        assert 'conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))' not in head
+        assert '_extension_available(conn, "pgcrypto")' in head
+        # citext is a column type, so it must stay a hard requirement.
+        assert "CREATE EXTENSION IF NOT EXISTS citext" in head
+
+
+class TestRepoRootResolution:
+    """The API crashed at import in the container because of a fixed `parents[N]` depth.
+
+    In a checkout the source is at `backend/app/...`; in the image it is copied to `/app`, so the
+    same file has one fewer ancestor. `Path(__file__).parents[4]` raised IndexError while
+    `deps.py` was imported — before any code could run — so the API could never start. One level
+    shallower, `parents[3]` did not raise: it silently resolved to `/`, which is worse.
+    """
+
+    def test_resolves_the_checkout_layout(self):
+        from app.core.paths import REPO_ROOT, find_repo_root
+
+        assert (REPO_ROOT / "config" / "scoring.yaml").is_file()
+        assert find_repo_root() == REPO_ROOT
+
+    def test_resolves_a_container_shaped_tree(self, tmp_path):
+        """A tree with `/app/app/...` and `/app/config` must resolve to its root, not raise."""
+        from app.core.paths import BACKEND_DIR, find_repo_root
+
+        # /<tmp>/app/app  and  /<tmp>/app/config
+        root = tmp_path / "app"
+        (root / "app").mkdir(parents=True)
+        (root / "config").mkdir()
+        assert find_repo_root(root / "app") == root
+        # No marker anywhere -> a stable fallback, never an exception.
+        assert find_repo_root(tmp_path) == BACKEND_DIR
+
+    def test_no_module_depends_on_a_fixed_ancestor_depth_for_config(self):
+        """`config/` must be found by searching upwards, not by counting parents.
+
+        `parents[N]` with a small N does not fail loudly in the image — it returns `/` — so this
+        guards the two places that resolve repository-level paths.
+        """
+        import re
+
+        offenders = []
+        for path in (BACKEND / "app").rglob("*.py"):
+            # Ignore comments and docstrings that explain this very bug.
+            lines = [line.split("#", 1)[0] for line in path.read_text().splitlines()]
+            body = "\n".join(lines)
+            for match in re.finditer(r"parents\[(\d)\]", body):
+                depth = int(match.group(1))
+                # parents[2] is legitimately used to find `alembic.ini`, which sits beside `app/`
+                # in both layouts. Anything deeper is a checkout-only assumption.
+                if depth >= 3:
+                    offenders.append(f"{path.relative_to(BACKEND)}: parents[{depth}]")
+        assert not offenders, (
+            "these resolve paths by ancestor count, which breaks in the container: "
+            + ", ".join(offenders)
+        )

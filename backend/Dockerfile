@@ -18,7 +18,15 @@
 #   release ./scripts/release.sh          migrations (pre-deploy hook, not a service)
 # See docs/DEPLOY.md.
 # =====================================================================================
-FROM python:3.12-slim AS base
+# Pinned to bookworm (Debian 12) on purpose, not `-slim` alone.
+#
+# `python:3.12-slim` floats to whatever Debian release is current. When it moved to trixie (Debian
+# 13) the 64-bit time_t transition renamed several of the libraries this image installs —
+# libsm6 -> libsm6t64, libxext6 -> libxext6t64, libxrender1 -> libxrender1t64, libglib2.0-0 ->
+# libglib2.0-0t64. The apt-get line below then fails with "Unable to locate package libsm6" and the
+# whole deploy dies at the build stage, with no application code involved. Pinning the distribution
+# makes the build reproducible; bump it deliberately (and re-check the package names) when needed.
+FROM python:3.12-slim-bookworm AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

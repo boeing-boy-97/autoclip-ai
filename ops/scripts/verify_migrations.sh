@@ -43,7 +43,7 @@ bad() {
 log "creating two empty databases"
 # The migration runs as an ordinary role, not the superuser, so it has to exist.
 if ! run_pg -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'" | grep -q 1; then
-  # Superuser because the baseline migration installs extensions (pgcrypto, citext, pg_trgm) —
+  # Superuser because the baseline migration installs extensions (citext, pg_trgm) —
   # this is a throwaway role on two throwaway databases.
   run_pg -c "CREATE ROLE ${DB_USER} LOGIN SUPERUSER PASSWORD '${DB_PASS}';" >/dev/null
   ok "created role ${DB_USER}"
@@ -54,8 +54,15 @@ run_pg -c "CREATE DATABASE ${DB_MIG} OWNER ${DB_USER};" >/dev/null
 run_pg -c "CREATE DATABASE ${DB_REF} OWNER ${DB_USER};" >/dev/null
 
 # Reference DB: extensions then schema.sql verbatim (as a superuser, so extensions install).
+# pgcrypto is deliberately NOT pre-created: it is optional (gen_random_uuid() is built into
+# PostgreSQL 13+), and forcing it here is what made this harness fail on a cluster that does not
+# ship the extension — the same way a managed-Postgres deploy did.
 run_pg -d "${DB_REF}" -q \
-  -c "CREATE EXTENSION IF NOT EXISTS citext; CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pgcrypto;" >/dev/null
+  -c "CREATE EXTENSION IF NOT EXISTS citext;" >/dev/null
+# pg_trgm and vector are optional too; install them when the cluster has them.
+for ext in pg_trgm vector; do
+  run_pg -d "${DB_REF}" -q -c "CREATE EXTENSION IF NOT EXISTS ${ext};" >/dev/null 2>&1 || true
+done
 if ! run_pg -d "${DB_REF}" -v ON_ERROR_STOP=1 -q < "${REPO_ROOT}/docs/database/schema.sql" 2>&1 | grep -Ei 'error|fatal'; then
   ok "schema.sql applied to reference database"
 else

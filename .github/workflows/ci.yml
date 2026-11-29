@@ -269,3 +269,36 @@ jobs:
             backend/app/ || true)
           if [ -n "$HITS" ]; then echo "$HITS"; echo "::error::found test/fake logic in app/"; exit 1; fi
           echo "clean"
+
+  # ---------------------------------------------------------------- deployable image
+  docker-image:
+    name: Backend image builds
+    runs-on: ubuntu-latest
+    # The image is the ONLY artifact a PaaS deploys, and it was never built in CI. That is how a
+    # base-image change broke `apt-get install libsm6` (renamed to libsm6t64 on Debian 13) without
+    # any check failing: every other job installs dependencies on the runner instead of in the
+    # image. This builds the production target exactly as Render would, then proves the entrypoint
+    # scripts run under the interpreter the image actually provides.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build production target
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./backend/Dockerfile
+          target: production
+          push: false
+          load: true
+          tags: autoclip-backend:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Checks inside the built image
+        # The script carries the assertions and emits `::error::` annotations naming the real cause,
+        # which stays readable even when the job log cannot be downloaded. Run it locally with:
+        #   docker run --rm --entrypoint sh autoclip-backend:ci /app/scripts/ci_image_checks.sh
+        run: |
+          docker run --rm --entrypoint sh autoclip-backend:ci /app/scripts/ci_image_checks.sh

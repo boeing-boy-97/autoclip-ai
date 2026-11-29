@@ -165,7 +165,16 @@ def create_app() -> FastAPI:
     if s.trusted_host_list != ["*"]:
         # Only enforced when configured: the default keeps local dev and TestClient working,
         # while a deployment that sets TRUSTED_HOSTS gets Host-header validation.
-        app.add_middleware(TrustedHostMiddleware, allowed_hosts=s.trusted_host_list)
+        #
+        # The loopback names are always allowed on top of the configured ones. Every PaaS probes
+        # `/health/readyz` from inside the container over `http://localhost:PORT`, so a strict
+        # TRUSTED_HOSTS made the health check answer 400 — the container was healthy, the platform
+        # declared it dead, and the deploy rolled back. They are not routable from outside, so
+        # allowing them costs nothing.
+        app.add_middleware(
+            TrustedHostMiddleware,
+            allowed_hosts=[*s.trusted_host_list, "localhost", "127.0.0.1", "[::1]"],
+        )
 
     app.add_middleware(
         CORSMiddleware,

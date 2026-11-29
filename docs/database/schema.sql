@@ -12,7 +12,20 @@
 --   * secrets:        bytea (AES-256-GCM ciphertext) + key_version int; never text
 -- =====================================================================================
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- pgcrypto is only needed for gen_random_uuid(), which PostgreSQL 13+ provides natively in
+-- pg_catalog. It is attempted but not required, so this schema applies to a managed Postgres that
+-- does not ship the extension. citext IS required: `email` and `slug` use it as a column type.
+-- pgcrypto is optional: a pre-13 server needs it for gen_random_uuid(); 13+ has that built in.
+-- Wrapped so a managed Postgres without the extension still applies this schema instead of
+-- aborting. (This used to be an unconditional CREATE EXTENSION, which failed the whole file.)
+DO $$
+BEGIN
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE NOTICE 'pgcrypto unavailable; relying on pg_catalog.gen_random_uuid() (PostgreSQL 13+)';
+END
+$$;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- ------------------------------------------------------------------ enums

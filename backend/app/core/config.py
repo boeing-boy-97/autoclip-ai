@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 from pydantic import AliasChoices, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.paths import find_repo_root
+
 Environment = Literal["development", "test", "production"]
 StorageBackend = Literal["local", "s3"]
 AIProvider = Literal["none", "openai", "anthropic", "google", "openai_compatible"]
@@ -324,6 +326,9 @@ class Settings(BaseSettings):
         if self.celery_broker_url is None:
             object.__setattr__(self, "celery_broker_url", self.redis_url)
         if self.celery_result_backend is None:
+            # Same instance as the broker, deliberately. Some managed Redis services (Upstash,
+            # and others) disable `SELECT`, so pointing the result backend at database 1 would
+            # break those hosts outright. Result growth is bounded by `result_expires` instead.
             object.__setattr__(self, "celery_result_backend", self.redis_url)
         return self
 
@@ -347,8 +352,7 @@ class Settings(BaseSettings):
         path = Path(self.scoring_config_path)
         if path.is_absolute():
             return path
-        repo_root = Path(__file__).resolve().parents[3]
-        candidate = repo_root / path
+        candidate = find_repo_root() / path
         if candidate.exists():
             return candidate
         return Path.cwd() / path

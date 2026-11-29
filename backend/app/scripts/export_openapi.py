@@ -28,9 +28,11 @@ import json
 import pathlib
 import sys
 
+from app.core.paths import REPO_ROOT
+
 METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
 
-DEFAULT_OUT = pathlib.Path(__file__).resolve().parents[3] / "docs" / "openapi-implemented.json"
+DEFAULT_OUT = REPO_ROOT / "docs" / "openapi-implemented.json"
 
 
 def build_spec() -> dict:

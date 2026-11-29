@@ -35,6 +35,10 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("autoclip.migrate")
 
+# The directory holding `alembic.ini` and `app/`. Two levels up from this file is correct in both
+# layouts and must stay that way: a checkout puts it at `backend/`, and the image at `/app/`
+# (`/app/app/scripts/migrate.py` -> `/app`). Deliberately NOT derived from the repository root,
+# which is a different directory in the image.
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 # Any constant works as long as every deployment uses the same one. Derived from "autoclip" so a

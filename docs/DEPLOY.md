@@ -25,7 +25,7 @@ If you would rather avoid Docker entirely, see [§8 Buildpack deploys](#8-buildp
 
 The API and the workers are **different services from the same image**. On every platform below the
 only difference is the start command. Two ready-made blueprints encode all of this:
-[`deploy/render.yaml`](../deploy/render.yaml) and [`deploy/fly.toml.example`](../deploy/fly.toml.example).
+[`render.yaml`](../render.yaml) and [`deploy/fly.toml.example`](../deploy/fly.toml.example).
 
 > **The web service must not run workers.** A `WEB_CONCURRENCY`-scaled API that also ran Celery would
 > process each job N times and block request handling behind a transcription.
@@ -162,13 +162,42 @@ Each process declares what it is (`AUTOCLIP_PROCESS=api|worker|beat`, exported b
 is how the startup self-check knows which warnings apply: the API is not nagged about Whisper
 weights it never loads, and the worker is not nagged about `/docs` it does not serve.
 
-**Render** — the blueprint `deploy/render.yaml` creates the whole stack in one step: web service
+**Render** — the blueprint `render.yaml` creates the whole stack in one step: web service
 (Docker, `backend/Dockerfile`, health check `/api/v1/health/readyz`, `preDeployCommand`
 `/app/scripts/release.sh`), worker, beat (`numInstances: 1`), a Key Value instance as broker, and a
 managed Postgres. Create it with *New → Blueprint*, then fill in the values marked `sync: false`
 (the three app secrets and the S3 credentials). By hand, the equivalent is: a *Web Service*, a
 *Background Worker* with the same image and the worker command, a second background worker pinned to
 one instance for beat, and a persistent disk **on the worker only**.
+
+#### If the Render deploy fails, check these five things first
+
+Each of these was a real failure in this repository, not a hypothetical:
+
+1. **"No blueprint found"** — Render reads `render.yaml` from the **repository root** only. It used
+   to live in `deploy/`, where Render never looks. It is now at `/render.yaml`; `deploy/render.yaml`
+   is a pointer stub.
+
+2. **`Unable to locate package libsm6`** at the image build — `python:3.12-slim` floats across
+   Debian releases, and Debian 13 renamed several libraries to `*t64`. The Dockerfile now pins
+   `python:3.12-slim-bookworm`. The `docker-image` CI job builds the image so this cannot ship again.
+
+3. **Health check returns 400 and the deploy rolls back** — `TRUSTED_HOSTS` was set to the public
+   hostname, but the platform probes `http://localhost:PORT` from inside the container.
+   `TrustedHostMiddleware` now always allows loopback on top of the configured hosts; foreign hosts
+   are still rejected.
+
+4. **Migration aborts with `extension "pgcrypto" is not available`** — the baseline made pgcrypto
+   unconditional, but `gen_random_uuid()` is built into PostgreSQL 13+. It is now attempted and
+   optional. `citext` remains required, because the schema uses it as a column type.
+
+5. **`No module named uvicorn`** — `dockerCommand` runs the entrypoint script through the shell and
+   bypasses the image `ENTRYPOINT`. The scripts exec `${PYTHON_BIN:-python}`; the blueprint now pins
+   `PYTHON_BIN=python` so both paths behave identically.
+
+If the deploy is up but requests fail, start with `/api/v1/health/readyz`. It reports `database`,
+`redis`, `storage` and `ffmpeg` individually, and a `503` names exactly which one is missing —
+which is faster than reading logs for a connection error.
 
 **Railway** — one project, three services from the same repo. Each service: builder "Dockerfile",
 `dockerfilePath = backend/Dockerfile`, and a custom start command per the table above. Add the
@@ -246,8 +275,19 @@ Set it to the API's URL, with no trailing slash:
 | docker compose | `http://api:8000` |
 | local dev | `http://localhost:8000` |
 
-If it is unset, the proxy falls back to `http://127.0.0.1:8000`, which is only correct for a
-single-machine deployment. When that fallback is unreachable the proxy answers
+On Vercel the project must be created with **Root Directory = `frontend`**. Then set, under
+*Settings → Environment Variables* (Production **and** Preview):
+
+| Variable | Value |
+|---|---|
+| `API_INTERNAL_URL` | `https://<your-api>.onrender.com` |
+| `NEXT_PUBLIC_*` | only what the browser needs; nothing secret |
+
+`API_INTERNAL_URL` is read on the server, so it does **not** need a `NEXT_PUBLIC_` prefix and must
+not be exposed to the browser. It is read per request, so changing it takes effect without a
+rebuild. **Redeploying is required after adding it**, because an existing deployment keeps its
+environment. If it is unset, the proxy falls back to `http://127.0.0.1:8000`, which is only correct
+for a single-machine deployment. When that fallback is unreachable the proxy answers
 `502 upstream_unreachable` naming `API_INTERNAL_URL`, rather than a generic failure. A `504
 upstream_timeout` means the API was reachable but slow; `API_PROXY_TIMEOUT_MS` controls the limit.
 
