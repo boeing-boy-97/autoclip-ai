@@ -275,8 +275,19 @@ Set it to the API's URL, with no trailing slash:
 | docker compose | `http://api:8000` |
 | local dev | `http://localhost:8000` |
 
-If it is unset, the proxy falls back to `http://127.0.0.1:8000`, which is only correct for a
-single-machine deployment. When that fallback is unreachable the proxy answers
+On Vercel the project must be created with **Root Directory = `frontend`**. Then set, under
+*Settings → Environment Variables* (Production **and** Preview):
+
+| Variable | Value |
+|---|---|
+| `API_INTERNAL_URL` | `https://<your-api>.onrender.com` |
+| `NEXT_PUBLIC_*` | only what the browser needs; nothing secret |
+
+`API_INTERNAL_URL` is read on the server, so it does **not** need a `NEXT_PUBLIC_` prefix and must
+not be exposed to the browser. It is read per request, so changing it takes effect without a
+rebuild. **Redeploying is required after adding it**, because an existing deployment keeps its
+environment. If it is unset, the proxy falls back to `http://127.0.0.1:8000`, which is only correct
+for a single-machine deployment. When that fallback is unreachable the proxy answers
 `502 upstream_unreachable` naming `API_INTERNAL_URL`, rather than a generic failure. A `504
 upstream_timeout` means the API was reachable but slow; `API_PROXY_TIMEOUT_MS` controls the limit.
 
