@@ -52,15 +52,25 @@ CREATE TYPE moment_category      AS ENUM ('hook','surprising_fact','educational'
 CREATE TABLE users (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email           citext NOT NULL UNIQUE,
-  password_hash   text NOT NULL,                          -- argon2id
+  -- Nullable: an account that authenticates through the identity provider never stores a
+  -- password. Accounts predating Auth0, and any created with AUTH_MODE=local, still do.
+  password_hash   text,                                   -- argon2id when present
   display_name    text NOT NULL,
   status          user_status NOT NULL DEFAULT 'active',
   email_verified_at timestamptz,
   locale          text NOT NULL DEFAULT 'en',
   last_login_at   timestamptz,
+  -- Identity provider (Auth0). `auth0_sub` is the provider's stable subject identifier; the
+  -- partial unique index below is what guarantees one identity maps to at most one account.
+  auth0_sub       text,
+  picture_url     text,
+  auth0_synced_at timestamptz,
+  -- Platform administration, derived from server configuration only (AUTH0_ADMIN_SUBS).
+  is_platform_admin boolean NOT NULL DEFAULT false,
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX uq_users_auth0_sub ON users(auth0_sub) WHERE auth0_sub IS NOT NULL;
 
 CREATE TABLE workspaces (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -608,6 +618,9 @@ CREATE TABLE processing_jobs (
   workspace_id    uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
   project_id      uuid REFERENCES projects(id) ON DELETE CASCADE,
   clip_id         uuid REFERENCES clips(id) ON DELETE CASCADE,
+  -- The member whose request created this job. Workspace scoping already prevents cross-tenant
+  -- reads; this records attribution that survives the originating request.
+  requested_by_user_id uuid,
   stage           text NOT NULL,                             -- 'transcription'|'render'|...
   queue           text NOT NULL,
   task_name       text NOT NULL,
@@ -634,6 +647,12 @@ CREATE INDEX ix_jobs_status ON processing_jobs(status, next_retry_at);
 CREATE UNIQUE INDEX ux_jobs_idempotent ON processing_jobs(project_id, stage, input_fingerprint)
   WHERE input_fingerprint IS NOT NULL AND status IN ('PENDING','RUNNING','RETRYING','SUCCEEDED');
 CREATE INDEX ix_jobs_heartbeat ON processing_jobs(status, heartbeat_at) WHERE status = 'RUNNING';
+CREATE INDEX ix_jobs_requested_by ON processing_jobs(requested_by_user_id);
+-- Named explicitly so it matches migration 0002 (PostgreSQL would otherwise generate
+-- `processing_jobs_requested_by_user_id_fkey`).
+ALTER TABLE processing_jobs
+  ADD CONSTRAINT fk_processing_jobs_requested_by
+  FOREIGN KEY (requested_by_user_id) REFERENCES users(id) ON DELETE SET NULL;
 
 CREATE TABLE notifications (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -702,7 +721,7 @@ END $$;
 
 -- ------------------------------------------------------------------ notes
 -- * `vector(1536)` requires the pgvector extension. It is OPTIONAL: if unavailable, the
---   columns are dropped by migration 0002 and semantic dedupe falls back to token-set cosine.
+--   columns are dropped by migration 0001 (baseline) and semantic dedupe falls back to token-set cosine.
 -- * `citext` requires the citext extension (created in migration 0001 alongside pgcrypto).
 -- * Append-only tables (project_stage_events, publishing_records, analytics_snapshots,
 --   audit_logs, usage_records) have no UPDATE/DELETE grants for the application DB role in

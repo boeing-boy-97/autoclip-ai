@@ -306,7 +306,7 @@
         "type": "object"
       },
       "Auth0ConfigResponse": {
-        "description": "What the SPA needs to start a sign-in. Public by design \u2014 these values are not secrets.\n\n`client_secret`, `AUTH0_SECRET` and Management API credentials are deliberately absent, and\nwill never be added here: this response is served to every browser.",
+        "description": "What the SPA needs to start a sign-in. Public by design \u2014 these values are not secrets.\n\n`AUTH0_CLIENT_SECRET` and Management API credentials are deliberately absent, and will never be\nadded here: this response is served to every browser.",
         "properties": {
           "allow_local": {
             "default": true,

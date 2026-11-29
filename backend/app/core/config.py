@@ -183,9 +183,6 @@ class Settings(BaseSettings):
     auth0_audience: str | None = None
     auth0_callback_url: str | None = None
     auth0_logout_url: str | None = None
-    # HS256 signing secret for the post-login session cookie. Unused by the RS256 (JWKS) path,
-    # which is the recommended configuration; kept for tenants that sign their own tokens.
-    auth0_secret: str | None = None
     # Where the SPA starts the Authorization Code + PKCE flow. Empty means "same origin", which
     # is what the bundled frontend uses.
     auth0_web_origin: str = ""
@@ -373,8 +370,8 @@ class Settings(BaseSettings):
     def auth0_configured(self) -> bool:
         """Every value the token validator needs is present.
 
-        Deliberately narrow: `AUTH0_CLIENT_SECRET` and `AUTH0_SECRET` are *not* required, because
-        the authorization-code-with-PKCE path validates RS256 tokens through JWKS and never needs a
+        Deliberately narrow: `AUTH0_CLIENT_SECRET` is *not* required, because the
+        authorization-code-with-PKCE path validates RS256 tokens through JWKS and never needs a
         shared secret. Requiring one here would force every deployment to hold an unnecessary
         credential.
         """

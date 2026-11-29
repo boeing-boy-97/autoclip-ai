@@ -231,8 +231,8 @@ def get_me(
 class Auth0ConfigResponse(BaseModel):
     """What the SPA needs to start a sign-in. Public by design — these values are not secrets.
 
-    `client_secret`, `AUTH0_SECRET` and Management API credentials are deliberately absent, and
-    will never be added here: this response is served to every browser.
+    `AUTH0_CLIENT_SECRET` and Management API credentials are deliberately absent, and will never be
+    added here: this response is served to every browser.
     """
 
     enabled: bool
