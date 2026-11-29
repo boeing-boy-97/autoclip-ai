@@ -293,6 +293,21 @@ class AuthService:
             return None
         return user, row
 
+    def rotate_csrf(self, session: SessionModel) -> str:
+        """Issue a fresh CSRF token for an existing session and store its digest.
+
+        Used for recovery, not for routine traffic. The server keeps only a digest, so it can
+        never hand back the token a page already had; when the readable `ac_csrf` cookie is gone
+        (cleared by the browser, wiped by a privacy setting, dropped by a proxy) the only
+        truthful thing to do is mint a new token bound to the same session. Rotation does not
+        widen the attack surface: the token is still unguessable, still bound to this session's
+        digest, and the double-submit check is unchanged.
+        """
+        csrf = generate_token(24)
+        session.csrf_hash = token_digest(csrf)
+        self.db.flush()
+        return csrf
+
     def verify_csrf(self, session: SessionModel, csrf_token: str | None) -> bool:
         """Double-submit CSRF: the header token must match the digest stored with the session."""
         if not self.settings.csrf_enabled:

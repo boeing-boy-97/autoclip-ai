@@ -68,6 +68,15 @@ class Template:
     silence_trim: bool
     max_words_per_cue: int = 4
     max_lines: int = 2
+    # Human-facing metadata, read from the YAML so the UI never has to guess a display name.
+    label: str = ""
+    description: str = ""
+    # Declared safe area, in output pixels. These bound where captions may be drawn; a template
+    # that reserves space for platform UI (the bottom of a Short/Reel is covered by the caption
+    # bar and action buttons) must actually have that space respected at render time.
+    safe_margin_top_px: int = 160
+    safe_margin_bottom_px: int = 320
+    safe_margin_side_px: int = 64
 
     @classmethod
     def load(cls, key: str, template_dir: str | Path = TEMPLATE_DIR_DEFAULT) -> Template:
@@ -91,6 +100,11 @@ class Template:
             silence_trim=bool((data.get("silence") or {}).get("trim", False)),
             max_words_per_cue=int(captions.get("max_words_per_cue", 4)),
             max_lines=int(captions.get("max_lines", 2)),
+            label=str(data.get("label") or key.replace("_", " ").title()),
+            description=str(data.get("description") or "").strip(),
+            safe_margin_top_px=int(canvas.get("safe_margin_top_px", 160)),
+            safe_margin_bottom_px=int(canvas.get("safe_margin_bottom_px", 320)),
+            safe_margin_side_px=int(canvas.get("safe_margin_side_px", 64)),
         )
 
 

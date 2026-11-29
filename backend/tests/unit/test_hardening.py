@@ -471,3 +471,76 @@ class TestComposeMatchesCode:
         api = compose["services"]["api"]
         probe = " ".join(api["healthcheck"]["test"])
         assert "readyz" in probe, "livez is always 200 and cannot detect a broken deployment"
+
+
+# --------------------------------------------------------------------------- filter validation
+def test_enum_query_filters_are_validated_before_reaching_postgres():
+    """An unknown `?status=`/`?state=`/`?category=` used to reach the PostgreSQL enum cast.
+
+    psycopg raises `InvalidTextRepresentation` for an unknown enum label, which surfaced as a 500
+    for what is a plain bad request. The filters are now checked at the HTTP boundary against the
+    same labels the database type accepts.
+    """
+    from app.api.deps import (
+        CLIP_STATES,
+        JOB_STATUSES,
+        MOMENT_CATEGORIES,
+        PROJECT_STATUSES,
+        ApiError,
+        validated_choice,
+    )
+
+    for allowed, field in [
+        (PROJECT_STATUSES, "status"),
+        (CLIP_STATES, "state"),
+        (JOB_STATUSES, "status"),
+        (MOMENT_CATEGORIES, "category"),
+    ]:
+        with pytest.raises(ApiError) as excinfo:
+            validated_choice("GARBAGE", allowed, field=field)
+        assert excinfo.value.status_code == 422
+        assert excinfo.value.code == "invalid_filter"
+        assert field in excinfo.value.detail
+
+    # Empty means "no filter", not "empty string label".
+    assert validated_choice(None, CLIP_STATES, field="state") is None
+    assert validated_choice("", CLIP_STATES, field="state") is None
+    # Case-insensitive in, canonical out: the value PostgreSQL actually compares against.
+    assert validated_choice("draft", CLIP_STATES, field="state") == "DRAFT"
+    assert validated_choice("HOOK", MOMENT_CATEGORIES, field="category") == "hook"
+
+
+def test_filter_label_sets_match_the_database_enums():
+    """`deps.PROJECT_STATUSES`/`CLIP_STATES`/... must not drift from the model's enum types.
+
+    The labels are duplicated between `deps.py` (HTTP validation) and `models/__init__.py` (the
+    PostgreSQL type), because importing the SQLAlchemy enum into the routing layer would drag a
+    database dependency into request parsing. This test is the seam that keeps them equal.
+    """
+    from app.api import deps
+    from app.db.models import clip_state_enum, job_status_enum, moment_category_enum
+
+    def enum_labels(e) -> frozenset[str]:
+        return frozenset(e.enums)
+
+    assert enum_labels(clip_state_enum) == deps.CLIP_STATES
+    assert enum_labels(job_status_enum) == deps.JOB_STATUSES
+    assert enum_labels(moment_category_enum) == deps.MOMENT_CATEGORIES
+
+    from app.core.stage_graph import ProjectStage
+
+    assert {s.value for s in ProjectStage} == deps.PROJECT_STATUSES
+
+
+def test_project_template_key_must_exist_on_disk():
+    """A project used to accept any `template_key`, then fail only when someone rendered.
+
+    Renders fall back to a default template when the key is unknown, so the user's chosen caption
+    style was silently replaced by a different look.
+    """
+    from app.api.deps import template_keys
+    from app.core.config import get_settings
+
+    known = template_keys(get_settings())
+    assert {"podcast", "news", "tutorial"} <= known
+    assert "doesnotexist" not in known

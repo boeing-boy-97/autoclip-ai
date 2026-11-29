@@ -72,12 +72,21 @@ class LocalStorage(Storage):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
-    def _path(self, key: str) -> Path:
+    def local_path(self, key: str) -> Path:
+        """The absolute path of a stored object, with containment enforced.
+
+        Public counterpart of `_path` for callers that must stream the file themselves (the media
+        route in development). Keys are server-generated, but containment is still verified: a
+        traversal in a key would otherwise read any file the process can open.
+        """
         # Defence in depth: even though keys are generated, verify containment.
         candidate = (self.root / key).resolve()
         if not candidate.is_relative_to(self.root) or candidate == self.root:
             raise StorageError("resolved path escapes the storage root")
         return candidate
+
+    # Retained for internal call sites and for anything written against the older name.
+    _path = local_path
 
     def put_stream(self, *, key: str, chunks, max_bytes: int) -> StoredObject:  # noqa: ANN001
         path = self._path(key)

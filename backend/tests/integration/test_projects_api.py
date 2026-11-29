@@ -307,3 +307,76 @@ class TestDashboard:
         alice.create_project()
         bob_body = bob.client.get(f"/api/v1/workspaces/{bob.workspace_id}/dashboard").json()
         assert bob_body["projects_total"] == 0
+
+
+class TestTemplates:
+    """The template catalogue and the write-time check that keeps the two in step."""
+
+    def test_catalogue_lists_every_shipped_template(self, alice: Actor):
+        resp = alice.client.get("/api/v1/templates")
+        assert resp.status_code == 200
+        keys = {item["key"] for item in resp.json()}
+        assert {"podcast", "news", "tutorial", "comedy"} <= keys
+        for item in resp.json():
+            assert item["label"], item["key"]
+            assert item["width"] == 1080
+            assert item["height"] == 1920
+            assert item["max_words_per_cue"] >= 1
+
+    def test_catalogue_requires_authentication(self, client):
+        assert client.get("/api/v1/templates").status_code == 401
+
+    def test_creating_a_project_with_an_unknown_template_is_rejected(self, alice: Actor):
+        """A key with no file behind it used to be accepted, then silently replaced at render."""
+        resp = alice.client.post(
+            f"/api/v1/workspaces/{alice.workspace_id}/projects",
+            json={"name": "Bad Style", "template_key": "doesnotexist"},
+            headers=alice.headers,
+        )
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "invalid_template"
+
+    def test_patching_to_an_unknown_template_is_rejected(self, alice: Actor):
+        project = alice.create_project(name="Fine")
+        resp = alice.client.patch(
+            f"/api/v1/workspaces/{alice.workspace_id}/projects/{project['id']}",
+            json={"template_key": "nope"},
+            headers=alice.headers,
+        )
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "invalid_template"
+
+    def test_every_offered_template_is_accepted_by_the_api(self, alice: Actor):
+        """The picker's options must all be usable — this is what the catalogue is for."""
+        for item in alice.client.get("/api/v1/templates").json():
+            resp = alice.client.post(
+                f"/api/v1/workspaces/{alice.workspace_id}/projects",
+                json={"name": f"With {item['key']}", "template_key": item["key"]},
+                headers=alice.headers,
+            )
+            assert resp.status_code == 201, f"{item['key']}: {resp.text}"
+
+
+class TestEnumFilters:
+    """Bad filter values are client errors, never 500s from the PostgreSQL enum cast."""
+
+    @pytest.mark.parametrize(
+        ("path", "value", "field"),
+        [
+            ("projects", "GARBAGE", "status"),
+            ("jobs", "GARBAGE", "status"),
+        ],
+    )
+    def test_unknown_enum_filter_is_422(self, alice: Actor, path, value, field):
+        resp = alice.client.get(
+            f"/api/v1/workspaces/{alice.workspace_id}/{path}", params={field: value}
+        )
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "invalid_filter"
+
+    def test_clip_state_filter_is_case_insensitive(self, alice: Actor):
+        project = alice.create_project()
+        base = f"/api/v1/workspaces/{alice.workspace_id}/projects/{project['id']}/clips"
+        assert alice.client.get(base, params={"state": "GARBAGE"}).status_code == 422
+        for spelling in ("DRAFT", "draft", "Draft"):
+            assert alice.client.get(base, params={"state": spelling}).status_code == 200

@@ -3,6 +3,16 @@
 > **Status (2026-11-27):** items 1–15 below were fixed on this branch, each with a regression test in
 > `backend/tests/unit/test_hardening.py`; the remaining items (contract duplication, frontend tests,
 > dependency lockfile, docs drift) are still open. See `DEVELOPMENT_STATUS.md` §0 for what changed.
+>
+> **Status (2026-11-29):** a second pass ran the stack end to end (real PostgreSQL, Redis, uvicorn,
+> a Celery worker, `next dev`) and fixed 14 further defects — enumerated-causing 500s on four list
+> endpoints, three caption-rendering faults (wrong ASS script space, unbounded short-cue merging,
+> unbalanced line wrapping), ignored template safe margins, unvalidated `template_key`, per-page-only
+> moment ranking, an unrecoverable CSRF state after a reload, and a migration URL-precedence bug that
+> could migrate the wrong database. Backend regression tests live alongside each fix (unit:
+> `test_captions_and_render.py`, `test_hardening.py`; integration: `test_projects_api.py`,
+> `test_analysis_api.py`, `test_auth_api.py`); frontend tests are in `frontend/tests/`. The four
+> items listed above remain the open work. Full detail in `DEVELOPMENT_STATUS.md` §0A.
 
 Scope: full repository at `0a266ff` (backend FastAPI + Celery, Next.js frontend, ops, docs).
 Method: read every backend module (API, services, worker, core, db), frontend app/lib/components,

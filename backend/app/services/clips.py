@@ -288,6 +288,9 @@ class ClipService:
                 outline_px=int(template.caption_style.get("outline_px", 6)),
                 position=str(template.caption_style.get("position", "lower_third")),
                 max_lines=template.max_lines,
+                safe_margin_top_px=template.safe_margin_top_px,
+                safe_margin_bottom_px=template.safe_margin_bottom_px,
+                safe_margin_side_px=template.safe_margin_side_px,
             )
 
             src_w, src_h = probe_source_size(source_path, self.settings.ffprobe_bin)
@@ -579,7 +582,7 @@ class ClipService:
         from app.services.storage import LocalStorage  # noqa: PLC0415
 
         if isinstance(self.storage, LocalStorage):
-            return self.storage._path(key)
+            return self.storage.local_path(key)
         target = scratch / "source.mp4"
         with self.storage.open(key) as src, target.open("wb") as dst:
             shutil.copyfileobj(src, dst, length=1024 * 1024)

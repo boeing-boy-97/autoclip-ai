@@ -1926,6 +1926,51 @@
         "title": "StageEventOut",
         "type": "object"
       },
+      "TemplateOut": {
+        "description": "One editing template the product can render with.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "height": {
+            "title": "Height",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "max_words_per_cue": {
+            "title": "Max Words Per Cue",
+            "type": "integer"
+          },
+          "width": {
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "width",
+          "height",
+          "max_words_per_cue"
+        ],
+        "title": "TemplateOut",
+        "type": "object"
+      },
       "TranscriptOut": {
         "properties": {
           "confidence": {
@@ -2679,6 +2724,61 @@
         "summary": "Readiness probe",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/v1/templates": {
+      "get": {
+        "description": "The editing templates a project may be created with, read from disk.\n\nThe picker in the UI used to hard-code the list, which silently drifted from the templates\nthat actually exist \u2014 and creating a project with a key that has no file behind it is now\nrejected (422 `invalid_template`). Serving the catalogue keeps the two in step: the names the\nUI offers are exactly the names the API accepts.",
+        "operationId": "list_templates_api_v1_templates_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TemplateOut"
+                  },
+                  "title": "Response List Templates Api V1 Templates Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Editing Templates",
+        "tags": [
+          "Dashboard",
+          "Templates"
         ]
       }
     },
@@ -4748,6 +4848,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/projects/{project_id}/moments": {
       "get": {
+        "description": "Ranked candidate moments, strongest first.\n\nOrdering happens in SQL over the whole result set, not on the fetched page. It used to fetch\nby `start_ms`, page through that, and then sort each page by score, which meant \"strongest\nfirst\" was only true *within* a page \u2014 the highest-scoring moment could sit on page 3, and\npaging never reached it in rank order. Ties break on `start_ms`, then `id`, so the order is\ntotal and paging cannot duplicate or drop a row. `offset` is accepted for compatibility and\napplied after ranking.",
         "operationId": "list_moments_api_v1_workspaces__workspace_id__projects__project_id__moments_get",
         "parameters": [
           {

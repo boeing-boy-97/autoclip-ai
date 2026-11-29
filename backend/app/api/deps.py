@@ -18,6 +18,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Literal
 
 import redis
@@ -27,7 +28,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.core.config import Settings, get_settings
 from app.core.ratelimit import FixedWindowLimiter
 from app.core.security import PasswordService, password_service
-from app.db.models import User, Workspace
+from app.db.models import Session, User, Workspace
 from app.db.repositories import NotFoundError, WorkspaceRepository
 from app.db.session import get_db
 from app.services.auth import AuthService, LoginThrottle
@@ -64,7 +65,7 @@ class ApiError(Exception):
 class AuthContext:
     user: User
     session_token: str
-    session_row: object
+    session_row: Session
     # Which credential authenticated this request. Drives the CSRF decision in `require_csrf`.
     via: Literal["cookie", "bearer"] = "cookie"
 
@@ -185,7 +186,7 @@ def require_csrf(
         raise ApiError(
             "forbidden", "CSRF token required for cookie-authenticated requests", status_code=403
         )
-    if not auth.verify_csrf(auth_ctx.session_row, x_csrf_token):  # type: ignore[arg-type]
+    if not auth.verify_csrf(auth_ctx.session_row, x_csrf_token):
         raise ApiError("forbidden", "CSRF token invalid or missing", status_code=403)
 
 
@@ -245,6 +246,125 @@ class IpRateLimit(_RateLimit):
 
 
 # --------------------------------------------------------------------------- authorization
+
+
+# --------------------------------------------------------------------------- query validation
+#
+# Database columns typed as PostgreSQL enums reject an unknown label with a `DataError` during
+# execution, which surfaces as a 500 for what is plainly a bad request. Filters are therefore
+# validated at the HTTP boundary against the same labels the enum type accepts. Keep these in sync
+# with `backend/app/db/models/__init__.py`; `tests/unit/test_api_filters.py` fails if they drift.
+
+
+def _labels(*values: str) -> frozenset[str]:
+    return frozenset(values)
+
+
+PROJECT_STATUSES = _labels(
+    "CREATED",
+    "SOURCE_VALIDATION",
+    "INGESTING",
+    "MEDIA_INSPECTION",
+    "AUDIO_EXTRACTION",
+    "TRANSCRIPTION",
+    "VISUAL_ANALYSIS",
+    "SEMANTIC_ANALYSIS",
+    "MOMENT_DETECTION",
+    "CLIP_RANKING",
+    "CLIP_GENERATION",
+    "VIDEO_RENDERING",
+    "CAPTION_RENDERING",
+    "AUDIO_ENHANCEMENT",
+    "QUALITY_CHECK",
+    "AUTO_REPAIR",
+    "AWAITING_REVIEW",
+    "APPROVED",
+    "PUBLISHING",
+    "SCHEDULED",
+    "PUBLISHED",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED",
+)
+CLIP_STATES = _labels(
+    "DRAFT",
+    "RENDERING",
+    "QA_FAILED",
+    "QA_PASSED",
+    "AWAITING_REVIEW",
+    "APPROVED",
+    "REJECTED",
+    "PUBLISHED",
+    "ARCHIVED",
+)
+JOB_STATUSES = _labels(
+    "PENDING", "RUNNING", "SUCCEEDED", "FAILED", "RETRYING", "CANCELLED", "DEAD_LETTER"
+)
+JOB_STAGES = _labels("transcription", "render", "analysis", "ingest", "publish")
+MOMENT_CATEGORIES = _labels(
+    "hook",
+    "surprising_fact",
+    "educational",
+    "business_insight",
+    "motivational",
+    "funny",
+    "emotional_story",
+    "debate",
+    "opinion",
+    "important_question",
+    "unexpected_answer",
+    "tutorial",
+    "memorable_conclusion",
+    "reaction",
+    "other",
+)
+
+
+def validated_choice(value: str | None, allowed: frozenset[str], *, field: str) -> str | None:
+    """Return the canonical label for `value`, or raise a 422 listing the accepted options.
+
+    Matching ignores case on purpose. The product uses uppercase labels for clip states and
+    lowercase ones for moment categories, so `?state=draft` is the mistake a user (or a frontend
+    built from the docs) actually makes; rejecting it with a list of options would be pedantic
+    when the intent is unambiguous. The *canonical* label is returned, because that is what
+    PostgreSQL compares against.
+
+    Without this validation a mistyped filter reached PostgreSQL, which raised
+    `InvalidTextRepresentation` for the enum and turned a client error into a 500.
+    """
+    if value is None or value == "":
+        return None
+    canonical = {label.lower(): label for label in allowed}
+    resolved = canonical.get(value.lower())
+    if resolved is None:
+        options = ", ".join(sorted(allowed))
+        raise ApiError(
+            "invalid_filter",
+            f"unknown {field} '{value}'; expected one of: {options}",
+            status_code=422,
+        )
+    return resolved
+
+
+_DEFAULT_TEMPLATE_DIR = Path(__file__).resolve().parents[4] / "config" / "templates"
+
+
+def template_keys(settings: Settings) -> frozenset[str]:
+    """The template keys that actually exist on disk.
+
+    Renders silently fall back to a default when a key is missing, so accepting an arbitrary key
+    at project creation let a user build a project whose chosen caption style could never be
+    applied. The list is read from the configured directory (absolute, or resolved against the
+    repository root so a container and a dev shell agree).
+    """
+    directory = Path(settings.template_dir)
+    if not directory.is_absolute():
+        candidate = Path(__file__).resolve().parents[3] / directory
+        directory = candidate if candidate.is_dir() else directory
+    try:
+        return frozenset(p.stem for p in directory.glob("*.yaml"))
+    except OSError:  # pragma: no cover - unreadable directory is a deploy problem
+        return frozenset()
 
 
 def role_satisfies(role: str, min_role: Role) -> bool:

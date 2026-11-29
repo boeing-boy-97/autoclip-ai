@@ -65,7 +65,30 @@ export function stateTone(state: string): "neutral" | "good" | "warn" | "bad" | 
   }
 }
 
+/** "5m ago" for the recent past, "5m from now" for the future.
+ *
+ *  Job rows show `next_retry_at`, and a truncated integer difference turned a retry scheduled
+ *  30 seconds ahead into "0m ago" — a wait that reads as a failure. The direction is now explicit
+ *  and the sign is kept. */
 export function relative(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const then = new Date(iso).getTime();
+  const delta = then - Date.now();
+  if (Number.isNaN(delta)) return "—";
+  const label = (value: number, unit: string) => {
+    const rounded = Math.round(value);
+    if (rounded < 1) return unit === "m" ? "just now" : "under a minute";
+    return delta >= 0 ? `in ${rounded}${unit}` : `${rounded}${unit} ago`;
+  };
+  const abs = Math.abs(delta);
+  if (abs < 45_000) return delta >= 0 ? "in a moment" : "just now";
+  if (abs < 3_600_000) return label(abs / 60_000, "m");
+  if (abs < 86_400_000) return label(abs / 3_600_000, "h");
+  return label(abs / 86_400_000, "d");
+}
+
+/** Kept for callers that only ever want the elapsed form (upload times, creation times). */
+export function relativePast(iso: string | null | undefined): string {
   if (!iso) return "—";
   const then = new Date(iso).getTime();
   const seconds = Math.round((Date.now() - then) / 1000);

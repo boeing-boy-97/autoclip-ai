@@ -143,6 +143,77 @@ FFmpeg was still absent locally, so media paths were only exercised by CI.
 
 ---
 
+## 0A. Second audit pass (2026-11-29) — correctness of what ships
+
+A second full read of the backend, plus a live stack (PostgreSQL 18, Redis, uvicorn, a Celery
+worker, `next dev`) exercised end to end: register → project → upload → analyse → moments →
+generate clips → render → stream, with a real transcript and real FFmpeg output inspected frame by
+frame. Every item below was a defect reproduced in that stack, and each carries a regression test.
+
+**Bugs users could hit**
+
+1. **Four list endpoints returned 500 for a bad filter.** `?status=`, `?state=`, `?category=` and
+   `?stage=` were passed straight into a PostgreSQL enum comparison; an unknown label raised
+   `InvalidTextRepresentation`, which surfaced as `internal_error`. They are now validated at the
+   HTTP boundary (`deps.validated_choice`) and return 422 `invalid_filter` naming the field and the
+   accepted options. Matching is case-insensitive (the product uses uppercase clip states and
+   lowercase moment categories, so `?state=draft` is the mistake users actually make) and the
+   canonical label is what reaches the database.
+2. **Captions were ~2.4× too large and covered the middle of the frame.** `to_ass` declared a fixed
+   384×288 (4:3) ASS script space and scaled the font into it; libass then stretched that script
+   space onto the 1080×1920 (9:16) canvas anamorphically. The script space is now the real canvas,
+   so a template's `font_size_px` is used as the pixels it says it is. Verified by rendering and
+   viewing frames, before and after.
+3. **A fast speaker got one caption cue for the whole clip.** The "merge cues shorter than
+   `min_cue_ms`" step appended every short cue to its predecessor without a bound, so dense word
+   timings cascaded into a single cue holding a paragraph (40 words / 9 lines in the reproduction).
+   The merge is now bounded by the style's per-cue word budget and `max_cue_ms`.
+4. **Caption line breaks were unbalanced.** A 4-word cue split at the midpoint put "Most people"
+   over "think learning". The break is now chosen to minimise the longest line's width.
+5. **Templates' declared safe margins were ignored.** `canvas.safe_margin_bottom_px` documents
+   "keeps captions clear of platform UI" but was never read; captions sat at an invented 14%.
+   `Template` now exposes the margins and `to_ass` positions from them.
+6. **Projects accepted a `template_key` that does not exist.** `{"template_key":"doesnotexist"}`
+   created a project (201) and patched one (200); the renderer later fell back to a default, so the
+   chosen look silently never applied. Create and patch now return 422 `invalid_template`, and
+   `GET /api/v1/templates` serves the real catalogue so the UI cannot offer a style the API rejects.
+7. **Candidate moments were only ranked within a page.** The endpoint fetched by `start_ms`, sliced,
+   then sorted that page by score — so "strongest first" was false across pages and the best moment
+   could be unreachable in rank order. Ranking now happens in SQL over the whole set (score, then
+   `start_ms`, then `id`), with unscored candidates kept at the bottom via a LEFT JOIN.
+8. **A reloaded page could get stuck returning 403 forever.** `/auth/me` re-issued the CSRF cookie
+   only if one was already present, and the server keeps just a digest so it cannot hand the old
+   token back. With the cookie gone the UI could not mutate anything until sign-out. `/auth/me` now
+   rotates to a fresh token bound to the same session, and the client retries once on 403 after
+   refreshing (with tests for the retry, the no-loop case, and the happy path staying stable).
+9. **`alembic upgrade head` silently migrated the wrong database.** `.env` sets
+   `DATABASE_URL_MIGRATIONS`, which outranked an explicit `DATABASE_URL=…throwaway_db` on the
+   command line: the migration ran against the live database and exited 0. `env.py` now treats an
+   explicit `DATABASE_URL` as authoritative and logs the (password-redacted) target before
+   connecting.
+10. **`jobs.py` retry had a duplicated `project_id` assignment and a stale comment**; removed.
+11. **Retry timing was unreadable.** The jobs page never showed when a queued retry would run, and
+    `relative()` rendered any future timestamp as "0m ago". The page now shows the next attempt, and
+    time formatting states direction explicitly (`in 5m` / `5m ago`).
+12. **The UI hard-coded the template list**, which is exactly how a picker drifts from the files on
+    disk. It now reads `/api/v1/templates`.
+13. **`LocalStorage._path` was reached into from three services and the media route.** Renamed to a
+    public `local_path()` with containment still enforced.
+14. **`AuthContext.session_row` was typed `object`**, hiding the real type behind a `type: ignore`.
+    Now typed `Session`; the ignore is gone.
+
+**Verified in the live stack, not just by tests:** a rendered clip is h264 1080×1920 @ 30 fps with
+AAC 48 kHz stereo, correct vertical crop, captions sized and placed inside the safe area; media
+streams through the Next proxy with `206` and byte ranges; rate limiting returns 429 with
+`Retry-After`; the six-page frontend build is 103 kB shared JS.
+
+Test totals after this pass: **325 passed, 2 failed, 63 skipped** on the backend — the two failures
+are pre-existing and sandbox-only (`faster-whisper` needs to fetch `large-v3` from HuggingFace,
+which this sandbox cannot reach; CI has the model). Frontend: **18 vitest tests, lint, typecheck and
+`next build` all clean**.
+
+---
+
 ## 1. Phase 0 deliverables — status
 
 | Deliverable | Status | Artifact |

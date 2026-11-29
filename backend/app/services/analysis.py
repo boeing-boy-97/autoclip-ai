@@ -515,7 +515,7 @@ class AnalysisService:
         from app.services.storage import LocalStorage  # noqa: PLC0415
 
         if isinstance(self.storage, LocalStorage):
-            return self.storage._path(source.storage_key)
+            return self.storage.local_path(source.storage_key)
         target = scratch / "source"
         target.parent.mkdir(parents=True, exist_ok=True)
         with self.storage.open(source.storage_key) as src, target.open("wb") as dst:

@@ -165,15 +165,27 @@ def build_cues(
         current.append(word)
     flush()
 
-    # Merge cues too short to read into the following cue, so nothing flashes.
+    # Merge cues too short to read into the neighbouring cue, so nothing flashes.
+    #
+    # The merge is bounded. A plain "append every short cue to the previous one" cascaded: once
+    # fast speech (or any dense word timing) produced two short cues in a row, every following
+    # short cue was swallowed too, and one cue grew to hold an entire paragraph — 40 words rendered
+    # as a single 9-line block that covered the frame. A cue may only absorb words it can still
+    # display: `per_cue` words and `max_cue_ms` of screen time, both of which are what the style
+    # promises. Above that the next cue starts instead.
     merged: list[Cue] = []
     for cue in cues:
         if merged and cue.duration_ms < min_cue_ms:
             prev = merged[-1]
-            prev.text = f"{prev.text} {cue.text}".strip()
-            prev.end_ms = max(prev.end_ms, cue.end_ms)
-            prev.word_count += cue.word_count
-            continue
+            can_absorb = (
+                prev.word_count + cue.word_count <= per_cue
+                and max(prev.end_ms, cue.end_ms) - prev.start_ms <= max_cue_ms
+            )
+            if can_absorb:
+                prev.text = f"{prev.text} {cue.text}".strip()
+                prev.end_ms = max(prev.end_ms, cue.end_ms)
+                prev.word_count += cue.word_count
+                continue
         merged.append(cue)
 
     # A zero-length cue cannot be displayed by any renderer; drop it and say so.
@@ -248,33 +260,50 @@ def to_ass(
     cues: list[Cue],
     *,
     width: int,
-    height: int,  # noqa: ARG001 - part of the canvas contract; positions use script space
+    height: int,
     font_family: str = "DejaVu Sans",
     font_size_px: int = 64,
     text_color: str = "#FFFFFF",
     outline_px: int = 6,
     position: str = "lower_third",
     max_lines: int = 2,
+    safe_margin_top_px: int | None = None,
+    safe_margin_bottom_px: int | None = None,
+    safe_margin_side_px: int | None = None,
 ) -> str:
     """Render an ASS subtitle file matching a template's caption style.
 
-    ASS sizes are relative to a 384x288 script resolution, so pixel sizes from a 1080x1920
-    template are scaled into that space. Getting this wrong makes captions either microscopic or
-    enormous, which is why it is computed rather than guessed.
-    """
-    script_w, script_h = 384, 288
-    style_size = max(8, round(font_size_px * script_w / width))
-    outline = max(1, round(outline_px * script_w / width))
+    The script resolution is the **real canvas** (1080x1920). Sizes are therefore used as the
+    pixels the template asked for, with no rescaling.
 
-    # ASS positions from the anchor edge, so these are distances from the *bottom* for alignment 2.
-    # A lower-third caption wants its text block sitting around 76% down the frame: with two lines
-    # at `style_size`, a bottom margin of ~14% of the script height lands there. The previous
-    # value (35%) pushed the block up into the middle of the picture.
+    This used to declare a fixed 384x288 script space and scale the font down to fit it. libass
+    scales the script space to the video *anamorphically*: 384x288 (4:3) stretched onto 1080x1920
+    (9:16) magnifies text by ~2.4x horizontally and ~2.6x the other way, so a 64 px caption
+    rendered at roughly 150 px and every cue wider than a few characters wrapped into a tall
+    stack that covered the middle of the frame. A canvas that matches the output has no such
+    distortion, and the safe margins below are honoured in real pixels.
+    """
+    script_w, script_h = max(1, int(width)), max(1, int(height))
+    style_size = max(8, int(font_size_px))
+    outline = max(1, int(outline_px))
+    # Side margins keep text inside the template's safe area on a vertical canvas.
+    side_margin = (
+        max(8, int(safe_margin_side_px)) if safe_margin_side_px else max(8, round(script_w * 0.06))
+    )
+
+    # ASS alignment 2 anchors the text block to the *bottom* of the frame, so MarginV is the gap
+    # beneath the block. The template's own safe margin is used when supplied: a podcast template
+    # reserving 320 px for the platform's caption bar and action buttons must get that reservation
+    # honoured, not an invented percentage that happens to be close. "top" anchors at 8, where
+    # MarginV is measured down from the top edge.
+    bottom = int(safe_margin_bottom_px) if safe_margin_bottom_px else round(script_h * 0.14)
+    top = int(safe_margin_top_px) if safe_margin_top_px else round(script_h * 0.03)
     margin_v = {
-        "lower_third": round(script_h * 0.14),
+        "lower_third": bottom,
         "center": round(script_h * 0.40),
-        "top": round(script_h * 0.10),
-    }.get(position, round(script_h * 0.14))
+        "top": top,
+    }.get(position, bottom)
+    alignment = 8 if position == "top" else 2
 
     def ass_colour(hex_colour: str) -> str:
         h = hex_colour.lstrip("#")
@@ -299,7 +328,8 @@ def to_ass(
         ),
         (
             f"Style: Default,{font_family},{style_size},{ass_colour(text_color)},&H000000FF,"
-            f"&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},1,2,40,40,{margin_v},1"
+            f"&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},1,{alignment},"
+            f"{side_margin},{side_margin},{margin_v},1"
         ),
         "",
         "[Events]",
@@ -315,12 +345,44 @@ def to_ass(
 
 
 def _wrap(text: str, max_lines: int) -> str:
-    """Break a cue into at most `max_lines` lines with an explicit ASS line break."""
+    """Break a cue into at most `max_lines` lines with an explicit ASS line break.
+
+    The split minimises the width of the *longest* line (a small dynamic program), rather than
+    splitting at the word-count midpoint. On a four-word cue the midpoint split produced
+    "Most people" over "think learning" — two lines of very different width, with the shorter one
+    floating in empty space. Balancing characters is what actually reads cleanly.
+    """
     words = text.split()
-    if max_lines <= 1 or len(words) <= 3:
+    if max_lines <= 1 or len(words) <= 2:
         return text
-    mid = (len(words) + 1) // 2
-    return " ".join(words[:mid]) + r"\N" + " ".join(words[mid:])
+    n = len(words)
+    lines = min(max_lines, n)
+    inf = float("inf")
+    # dp[j][i]: the smallest achievable longest-line width for words[:i] across exactly j lines.
+    dp = [[inf] * (n + 1) for _ in range(lines + 1)]
+    brk = [[0] * (n + 1) for _ in range(lines + 1)]
+    dp[0][0] = 0
+    for j in range(1, lines + 1):
+        for i in range(1, n + 1):
+            width = 0
+            for k in range(i - 1, -1, -1):
+                width += len(words[k]) + (1 if k < i - 1 else 0)
+                if dp[j - 1][k] == inf:
+                    continue
+                candidate = max(dp[j - 1][k], width)
+                if candidate < dp[j][i]:
+                    dp[j][i] = candidate
+                    brk[j][i] = k
+    # Fewest lines that achieve the optimal balance (a trailing short word should not force a
+    # third line that only holds it).
+    best_lines = min(range(1, lines + 1), key=lambda j: (dp[j][n], j))
+    parts: list[str] = []
+    i, j = n, best_lines
+    while i > 0:
+        k = brk[j][i]
+        parts.append(" ".join(words[k:i]))
+        i, j = k, j - 1
+    return r"\N".join(reversed(parts))
 
 
 def write_captions(
@@ -336,6 +398,9 @@ def write_captions(
     outline_px: int = 6,
     position: str = "lower_third",
     max_lines: int = 2,
+    safe_margin_top_px: int | None = None,
+    safe_margin_bottom_px: int | None = None,
+    safe_margin_side_px: int | None = None,
 ) -> tuple[Path, Path]:
     """Write both caption formats. Returns `(ass_path, vtt_path)`."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -352,6 +417,9 @@ def write_captions(
             outline_px=outline_px,
             position=position,
             max_lines=max_lines,
+            safe_margin_top_px=safe_margin_top_px,
+            safe_margin_bottom_px=safe_margin_bottom_px,
+            safe_margin_side_px=safe_margin_side_px,
         ),
         encoding="utf-8",
     )

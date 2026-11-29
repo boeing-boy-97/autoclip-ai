@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "@/lib/api";
-import { relative } from "@/lib/format";
+import { relative, relativePast } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import type { Job, Page } from "@/lib/types";
 import { Banner, Empty, JobProgress, SkeletonRows, isTerminalJob } from "@/components/ui";
@@ -95,10 +95,16 @@ export default function JobsPage() {
                         <span className="badge">{job.queue}</span>
                       </span>
                       <span className="faint">
-                        {job.attempts}/{job.max_attempts} · {relative(job.created_at)}
+                        {job.attempts}/{job.max_attempts} · {relativePast(job.created_at)}
                       </span>
                     </div>
                     <JobProgress job={job} />
+                    {job.next_retry_at && !isTerminalJob(job) && (
+                      <div className="faint" style={{ marginTop: 4 }}>
+                        Next attempt {relative(job.next_retry_at)} (attempt {job.attempts} of{" "}
+                        {job.max_attempts} already used)
+                      </div>
+                    )}
                     {job.error_code && (
                       <div className="faint mono" style={{ marginTop: 4 }}>
                         {job.error_code}

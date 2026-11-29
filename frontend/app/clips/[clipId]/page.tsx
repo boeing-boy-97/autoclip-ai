@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "@/lib/api";
-import { relative } from "@/lib/format";
+import { relativePast } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import type { Clip } from "@/lib/types";
 import { Banner, Loading } from "@/components/ui";
@@ -42,7 +42,7 @@ export default function ClipPage() {
         <h1 style={{ marginTop: 4 }}>Clip</h1>
         {clip && (
           <p className="sub" style={{ margin: 0 }}>
-            Updated {relative(clip.created_at)}
+            Updated {relativePast(clip.created_at)}
           </p>
         )}
       </div>

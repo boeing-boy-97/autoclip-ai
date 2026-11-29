@@ -12,6 +12,7 @@ import pytest
 from app.services.captions import (
     Cue,
     Word,
+    _wrap,
     build_cues,
     build_track,
     to_ass,
@@ -151,17 +152,79 @@ class TestSerialisation:
         assert "[Events]" in ass
         assert "Dialogue: 0,0:00:00.00,0:00:01.24" in ass
 
-    def test_ass_scales_font_into_script_resolution(self):
-        """ASS sizes are relative to 384x288; a 64px caption at 1080 wide is 23 in script space."""
+    def test_ass_declares_the_real_canvas_and_keeps_font_pixels(self):
+        """The script resolution must be the actual video canvas.
+
+        A fixed 384x288 (4:3) script space stretched onto a 1080x1920 (9:16) video is scaled
+        anamorphically by libass: a 64 px caption rendered at ~150 px and wrapped into a stack
+        that covered the frame. Declaring the real canvas removes the distortion, so the style's
+        font size is exactly the pixels the template asked for.
+        """
         ass = to_ass(self.make(), width=1080, height=1920, font_size_px=64)
+        assert "PlayResX: 1080" in ass
+        assert "PlayResY: 1920" in ass
         style = next(line for line in ass.splitlines() if line.startswith("Style: Default,"))
-        assert ",23," in style, style
+        fields = style.split(",")
+        assert fields[2] == "64", style  # Fontsize is used as-is, in output pixels
+        assert fields[16] == "6", style  # Outline px, likewise unscaled
+        assert fields[18] in {"2", "8"}, style  # 2 = bottom-anchored lower third
+
+    def test_fast_speech_does_not_collapse_into_one_giant_cue(self):
+        """The short-cue merge must be bounded by the per-cue word budget.
+
+        Regression: every sub-`min_cue_ms` cue was appended to its predecessor, so dense word
+        timings produced a single cue holding a whole paragraph — a 40-word cue spanning seconds
+        that the renderer drew as a 9-line block over the video.
+        """
+        words = [Word(text=f"w{i}", start_ms=i * 70, end_ms=i * 70 + 60) for i in range(40)]
+        cues, captured, _ = build_cues(
+            words, clip_start_ms=0, clip_end_ms=10_000, max_words_per_cue=4
+        )
+        assert len(cues) == 10, [c.word_count for c in cues]
+        assert max(c.word_count for c in cues) <= 4
+        assert captured == 40
+
+    def test_wrap_balances_lines_instead_of_splitting_by_count(self):
+        """A 4-word cue split at the midpoint produced one wide and one narrow line."""
+        wrapped = _wrap("Most people think learning", 2)
+        first, second = wrapped.split(r"\N")
+        assert abs(len(first) - len(second)) <= 3, wrapped
+        assert _wrap("Wow", 2) == "Wow"
+        assert _wrap("one two three four five six seven eight", 2).count(r"\N") == 1
 
     def test_ass_never_exceeds_declared_lines(self):
         cues = [Cue(0, 1000, "one two three four five six seven eight", 8)]
         ass = to_ass(cues, width=1080, height=1920, max_lines=2)
         dialogue = next(line for line in ass.splitlines() if line.startswith("Dialogue:"))
         assert dialogue.count(r"\N") == 1, "8 words should wrap to exactly 2 lines"
+
+    def test_ass_uses_the_template_safe_margin(self):
+        """A template that reserves 320 px at the bottom must get exactly that, not a guess.
+
+        `podcast.yaml` documents `safe_margin_bottom_px` as "keeps captions clear of platform UI",
+        but the value was never read; captions were placed at an invented 14% of the frame.
+        """
+        ass = to_ass(
+            self.make(),
+            width=1080,
+            height=1920,
+            font_size_px=64,
+            position="lower_third",
+            safe_margin_bottom_px=320,
+            safe_margin_side_px=64,
+        )
+        style = next(line for line in ass.splitlines() if line.startswith("Style: Default,"))
+        fields = style.split(",")
+        assert fields[19] == "64", style  # MarginL
+        assert fields[20] == "64", style  # MarginR
+        assert fields[21] == "320", style  # MarginV — measured from the bottom for alignment 2
+
+    def test_template_exposes_its_declared_safe_area(self):
+        """Every shipped template's canvas margins reach the renderer as concrete numbers."""
+        podcast = Template.load("podcast")
+        assert podcast.safe_margin_bottom_px == 320
+        assert podcast.safe_margin_top_px == 160
+        assert podcast.safe_margin_side_px == 64
 
 
 class TestTemplate:

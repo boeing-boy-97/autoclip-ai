@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, getCsrfToken } from "@/lib/api";
-import { duration, relative, timecode } from "@/lib/format";
+import { duration, relativePast, timecode } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import type { Clip, Job, Moment, Page, Project, StageEvent, Transcript } from "@/lib/types";
 import {
@@ -242,7 +242,7 @@ export default function ProjectPage() {
               items={[
                 ["Rights basis", project.source?.rights_basis ?? "—"],
                 ["SHA-256", project.source?.sha256?.slice(0, 16) ?? "—"],
-                ["Uploaded", relative(project.source?.rights_confirmed_at)],
+                ["Uploaded", relativePast(project.source?.rights_confirmed_at)],
                 ["Clips found", String(clips?.length ?? 0)],
               ]}
             />

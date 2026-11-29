@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 
 from app.api.deps import (
+    MOMENT_CATEGORIES,
     ApiError,
     AuthDep,
     DbDep,
@@ -21,6 +22,7 @@ from app.api.deps import (
     UserRateLimit,
     WorkspaceContext,
     require_csrf,
+    validated_choice,
     workspace_access,
 )
 from app.api.schemas import (
@@ -233,10 +235,20 @@ def list_moments(
     selected_only: Annotated[bool, Query()] = False,
     category: Annotated[str | None, Query()] = None,
 ) -> MomentPage:
+    """Ranked candidate moments, strongest first.
+
+    Ordering happens in SQL over the whole result set, not on the fetched page. It used to fetch
+    by `start_ms`, page through that, and then sort each page by score, which meant "strongest
+    first" was only true *within* a page — the highest-scoring moment could sit on page 3, and
+    paging never reached it in rank order. Ties break on `start_ms`, then `id`, so the order is
+    total and paging cannot duplicate or drop a row. `offset` is accepted for compatibility and
+    applied after ranking.
+    """
     project = _project(db, workspace_id, project_id)
     stmt = select(CandidateMoment).where(CandidateMoment.project_id == project.id)
     if selected_only:
         stmt = stmt.where(CandidateMoment.selected.is_(True))
+    category = validated_choice(category, MOMENT_CATEGORIES, field="category")
     if category:
         stmt = stmt.where(CandidateMoment.category == category)
 
@@ -253,25 +265,37 @@ def list_moments(
         or 0
     )
 
-    rows = list(db.scalars(stmt.order_by(CandidateMoment.start_ms).offset(offset).limit(limit)))
+    # LEFT JOIN so an unscored candidate still appears (at the bottom) instead of vanishing.
+    ranked = stmt.add_columns(CandidateScore.overall).outerjoin(
+        CandidateScore, CandidateScore.candidate_id == CandidateMoment.id
+    )
+    ranked = ranked.order_by(
+        CandidateScore.overall.desc().nulls_last(),
+        CandidateMoment.start_ms.asc(),
+        CandidateMoment.id.asc(),
+    )
+    rows = list(db.execute(ranked.offset(offset).limit(limit)))
+
+    moments = [row[0] for row in rows]
     scores = (
         {
             s.candidate_id: s
             for s in db.scalars(
-                select(CandidateScore).where(CandidateScore.candidate_id.in_([r.id for r in rows]))
+                select(CandidateScore).where(
+                    CandidateScore.candidate_id.in_([m.id for m in moments])
+                )
             )
         }
-        if rows
+        if moments
         else {}
     )
 
-    # Present strongest first: the ranking is the product, but the suppression reason is kept so
-    # a reviewer can see what was considered and rejected.
-    items = [MomentOut.build(m, scores.get(m.id)) for m in rows]
-    items.sort(key=lambda m: m.score.overall if m.score else 0, reverse=True)
+    # The suppression reason is kept so a reviewer can see what was considered and rejected.
+    items = [MomentOut.build(m, scores.get(m.id)) for m in moments]
+    consumed = offset + len(items)
     return MomentPage(
         items=items,
-        next_cursor=None if offset + len(items) >= total else str(offset + len(items)),
+        next_cursor=None if consumed >= total else str(consumed),
         total=total,
         selected_count=selected_count,
         disclaimer=DISCLAIMER,

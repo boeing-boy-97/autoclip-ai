@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Annotated
 
@@ -15,16 +16,20 @@ from app.api.deps import (
     Role,
     WorkspaceContext,
     current_auth,
+    template_keys,
     workspace_access,
 )
-from app.api.schemas import DashboardSummary, ProjectOut, WorkspaceOut
+from app.api.schemas import DashboardSummary, ProjectOut, TemplateOut, WorkspaceOut
+from app.core.config import get_settings
 from app.db.repositories import (
     DashboardRepository,
     NotFoundError,
     WorkspaceRepository,
 )
+from app.services.render import Template
 
 router = APIRouter(tags=["Dashboard"])
+logger = logging.getLogger(__name__)
 
 
 def _ws(min_role: Role):  # noqa: ANN202
@@ -42,6 +47,44 @@ def _ws(min_role: Role):  # noqa: ANN202
 
 
 WorkspaceViewer = Annotated[WorkspaceContext, Depends(_ws("viewer"))]
+
+
+@router.get(
+    "/templates",
+    response_model=list[TemplateOut],
+    tags=["Templates"],
+    summary="List Editing Templates",
+)
+def list_templates(auth_ctx: AuthDep) -> list[TemplateOut]:  # noqa: ARG001 - auth required
+    """The editing templates a project may be created with, read from disk.
+
+    The picker in the UI used to hard-code the list, which silently drifted from the templates
+    that actually exist — and creating a project with a key that has no file behind it is now
+    rejected (422 `invalid_template`). Serving the catalogue keeps the two in step: the names the
+    UI offers are exactly the names the API accepts.
+    """
+    settings = get_settings()
+    out: list[TemplateOut] = []
+    for key in sorted(template_keys(settings)):
+        try:
+            template = Template.load(key, settings.template_dir)
+        except Exception as exc:  # noqa: BLE001 - one broken file must not hide the rest
+            logger.warning(
+                "template could not be loaded",
+                extra={"template_key": key, "error": type(exc).__name__},
+            )
+            continue
+        out.append(
+            TemplateOut(
+                key=key,
+                label=template.label,
+                description=template.description,
+                width=template.width,
+                height=template.height,
+                max_words_per_cue=template.max_words_per_cue,
+            )
+        )
+    return out
 
 
 @router.get(
