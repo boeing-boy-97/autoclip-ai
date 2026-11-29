@@ -41,6 +41,9 @@ class UserOut(ORMModel):
     locale: str = "en"
     status: str = "active"
     created_at: datetime | None = None
+    # Supplied by the identity provider. Empty for accounts that only ever authenticated locally.
+    picture_url: str | None = None
+    is_platform_admin: bool = False
     workspaces: list[WorkspaceRef] = Field(default_factory=list)
 
     @classmethod

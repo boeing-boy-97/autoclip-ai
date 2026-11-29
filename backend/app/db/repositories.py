@@ -86,11 +86,21 @@ class UserRepository:
     def get(self, user_id: uuid.UUID) -> User | None:
         return self.db.get(User, user_id)
 
-    def create(self, *, email: str, password_hash: str, display_name: str) -> User:
+    def create(self, *, email: str, password_hash: str | None, display_name: str) -> User:
+        """Create a local account.
+
+        `password_hash` is optional because an Auth0-backed account never stores one. Every caller
+        that authenticates with a password must still supply it.
+        """
         user = User(email=email.lower(), password_hash=password_hash, display_name=display_name)
         self.db.add(user)
         self.db.flush()
         return user
+
+    # ---------------------------------------------------------------- identity provider
+    def get_by_subject(self, subject: str) -> User | None:
+        """The account linked to an Auth0 `sub`, if any. Backed by the partial unique index."""
+        return self.db.scalar(select(User).where(User.auth0_sub == subject))
 
     def record_login(self, user_id: uuid.UUID) -> None:
         user = self.db.get(User, user_id)
@@ -499,6 +509,7 @@ class JobRepository:
         input_fingerprint: str | None = None,
         timeout_seconds: int | None = None,
         clip_id: uuid.UUID | None = None,
+        requested_by_user_id: uuid.UUID | None = None,
     ) -> ProcessingJob:
         """Persist the job BEFORE the broker sees it, so a lost message is still discoverable."""
         if input_fingerprint:
@@ -516,6 +527,7 @@ class JobRepository:
             workspace_id=workspace_id,
             project_id=project_id,
             clip_id=clip_id,
+            requested_by_user_id=requested_by_user_id,
             stage=stage,
             queue=self.queue_for(stage),
             task_name=task_name,

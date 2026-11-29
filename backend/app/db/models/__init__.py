@@ -158,14 +158,36 @@ project_status_enum = Enum(
 class User(Base, TimestampMixin):
     __tablename__ = "users"
 
+    __table_args__ = (
+        Index(
+            "uq_users_auth0_sub",
+            "auth0_sub",
+            unique=True,
+            postgresql_where=text("auth0_sub IS NOT NULL"),
+        ),
+    )
+
     id: Mapped[uuid.UUID] = _uuid_pk()
     email: Mapped[str] = mapped_column(CITEXT, unique=True, nullable=False)
-    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    # Nullable since Auth0 became an identity provider: an account that signs in through the
+    # provider never stores a password here. Local accounts (AUTH_MODE=local, and every account
+    # that predates the integration) still do.
+    password_hash: Mapped[str | None] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(user_status_enum, nullable=False, server_default="active")
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     locale: Mapped[str] = mapped_column(Text, nullable=False, server_default="en")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # --- identity provider (migration 0002). `sub` is Auth0's stable subject identifier.
+    auth0_sub: Mapped[str | None] = mapped_column(Text)
+    picture_url: Mapped[str | None] = mapped_column(Text)
+    auth0_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Platform-wide administration. Defaults false and is only ever set for a configured
+    # administrator subject — never from a token claim the user controls.
+    is_platform_admin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     # `workspace_members` has two FKs to users (user_id, invited_by), so the join column must be
     # stated explicitly — otherwise SQLAlchemy raises AmbiguousForeignKeysError.
@@ -453,6 +475,12 @@ class ProcessingJob(Base, TimestampMixin):
         ForeignKey("projects.id", ondelete="CASCADE")
     )
     clip_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # The person whose request caused this job. Workspace scoping already prevents cross-tenant
+    # access; this records *which member* to attribute the work (and its cost) to, and survives
+    # the request that created it.
+    requested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
     stage: Mapped[str] = mapped_column(Text, nullable=False)
     queue: Mapped[str] = mapped_column(Text, nullable=False)
     task_name: Mapped[str] = mapped_column(Text, nullable=False)

@@ -5,15 +5,37 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { ApiError } from "@/lib/api";
+import { beginLogin } from "@/lib/auth0";
 import { useSession } from "@/lib/session";
 
 export default function LoginPage() {
-  const { login, status } = useSession();
+  const { login, status, auth0 } = useSession();
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [providerBusy, setProviderBusy] = useState(false);
+
+  // When the provider is the only way in, the password form is not rendered at all — a form that
+  // always answers 401 is worse than no form.
+  const localAllowed = auth0 ? auth0.allow_local : true;
+
+  async function startProviderSignIn() {
+    if (!auth0) return;
+    setError(null);
+    setProviderBusy(true);
+    try {
+      await beginLogin(auth0, "/dashboard");
+    } catch (err) {
+      setProviderBusy(false);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not start sign-in with your provider.",
+      );
+    }
+  }
 
   useEffect(() => {
     if (status === "authenticated") router.replace("/dashboard");
@@ -50,45 +72,79 @@ export default function LoginPage() {
         </div>
       )}
 
-      <div className="field">
-        <label className="label" htmlFor="email">
-          Email
-        </label>
-        <input
-          id="email"
-          className="input"
-          type="email"
-          autoComplete="email"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-      </div>
+      {auth0?.enabled && (
+        <>
+          <button
+            className="btn"
+            type="button"
+            onClick={startProviderSignIn}
+            disabled={providerBusy || busy}
+          >
+            {providerBusy ? (
+              <>
+                <span className="spinner" /> Redirecting…
+              </>
+            ) : (
+              "Continue with Auth0"
+            )}
+          </button>
+          {localAllowed && (
+            <div className="faint" style={{ textAlign: "center" }}>
+              or sign in with your email
+            </div>
+          )}
+        </>
+      )}
 
-      <div className="field">
-        <label className="label" htmlFor="password">
-          Password
-        </label>
-        <input
-          id="password"
-          className="input"
-          type="password"
-          autoComplete="current-password"
-          required
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-      </div>
+      {localAllowed && (
+        <div className="field">
+          <label className="label" htmlFor="email">
+            Email
+          </label>
+          <input
+            id="email"
+            className="input"
+            type="email"
+            autoComplete="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </div>
+      )}
 
-      <button className="btn btn-primary" type="submit" disabled={busy}>
-        {busy ? (
-          <>
-            <span className="spinner" /> Signing in…
-          </>
-        ) : (
-          "Sign in"
-        )}
-      </button>
+      {localAllowed && (
+        <div className="field">
+          <label className="label" htmlFor="password">
+            Password
+          </label>
+          <input
+            id="password"
+            className="input"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </div>
+      )}
+
+      {localAllowed && (
+        <button
+          className="btn btn-primary"
+          type="submit"
+          disabled={busy || providerBusy}
+        >
+          {busy ? (
+            <>
+              <span className="spinner" /> Signing in…
+            </>
+          ) : (
+            "Sign in"
+          )}
+        </button>
+      )}
 
       <div className="faint" style={{ textAlign: "center" }}>
         No account?{" "}

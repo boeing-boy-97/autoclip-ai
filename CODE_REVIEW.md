@@ -14,6 +14,13 @@
 > `test_analysis_api.py`, `test_auth_api.py`); frontend tests are in `frontend/tests/`. The four
 > items listed above remain the open work. Full detail in `DEVELOPMENT_STATUS.md` §0A.
 
+> **Status (2026-11-29, Auth0):** authentication was extended with Auth0 as an optional identity
+> provider (`AUTH_MODE=auth0`), plus a platform-administrator layer that did not exist before. The
+> existing local flow, workspace roles, and every ownership check are unchanged; the provider path
+> resolves to the same `AuthContext` and the same cookie session, so there is no parallel
+> authorization route to drift. Migration `0002_auth0_identity` is additive and reversible. See
+> `DEVELOPMENT_STATUS.md` §0C and `docs/AUTH0.md`.
+
 Scope: full repository at `0a266ff` (backend FastAPI + Celery, Next.js frontend, ops, docs).
 Method: read every backend module (API, services, worker, core, db), frontend app/lib/components,
 CI, compose, Dockerfiles, migrations vs schema, docs vs code. Findings are ordered by value:

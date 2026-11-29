@@ -198,6 +198,7 @@ class AnalysisService:
         workspace_id: uuid.UUID,
         project_id: uuid.UUID,
         force: bool = False,
+        requested_by_user_id: uuid.UUID | None = None,
     ) -> AnalysisPlan:
         """Validate the request and reserve a job, without running any pipeline work.
 
@@ -277,6 +278,7 @@ class AnalysisService:
             stage="transcription",
             task_name="analysis.run",
             input_fingerprint=fingerprint,
+            requested_by_user_id=requested_by_user_id,
         )
         # Commit before dispatching: if the process dies between commit and enqueue, the job is
         # still discoverable as PENDING rather than vanishing without trace.

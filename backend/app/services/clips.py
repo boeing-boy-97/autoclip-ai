@@ -254,6 +254,7 @@ class ClipService:
                 clip_id=clip_id,
                 stage="render",
                 task_name="clips.render",
+                requested_by_user_id=user_id,
             )
             job_ref = job.id
             self.db.commit()

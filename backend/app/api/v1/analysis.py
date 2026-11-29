@@ -107,7 +107,7 @@ def analyse_project(
     project_id: uuid.UUID,
     auth: AuthDep,
     db: DbDep,
-    ctx: WorkspaceEditor,  # noqa: ARG001
+    ctx: WorkspaceEditor,
     force: Annotated[bool, Query(description="Re-run even if an identical run succeeded")] = False,
 ) -> AnalysisStatusOut:
     """Queue audio extraction → transcription → candidate detection → scoring.
@@ -132,6 +132,7 @@ def analyse_project(
             workspace_id=workspace_id,
             project_id=project_id,
             force=force,
+            requested_by_user_id=ctx.user.id,
         )
     except ConflictError as exc:
         raise ApiError(exc.code, exc.detail, status_code=409) from exc

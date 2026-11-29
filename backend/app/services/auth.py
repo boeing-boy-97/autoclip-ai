@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -33,6 +34,13 @@ from app.db.repositories import (
     AuditRepository,
     UserRepository,
     WorkspaceRepository,
+)
+from app.services.auth0 import (
+    Auth0Identity,
+    apply_identity,
+    display_name_for,
+    synthetic_email,
+    validate_subject,
 )
 
 logger = logging.getLogger(__name__)
@@ -199,6 +207,121 @@ class AuthService:
         self.db.flush()
         return self._issue_session(user, ip=ip, user_agent=user_agent)
 
+    # ---------------------------------------------------------------- auth0
+    def login_with_identity(
+        self,
+        identity: Auth0Identity,
+        *,
+        ip: str | None = None,
+        user_agent: str | None = None,
+    ) -> AuthResult:
+        """Resolve a verified Auth0 identity to a local account and start a session.
+
+        Called only after `Auth0Validator` has checked the signature, issuer, audience and expiry,
+        so `identity.subject` is trustworthy here.
+
+        Account linking rules, and why they are this conservative:
+
+        * **A linked subject wins.** If `auth0_sub` already maps to a row, that row is the account,
+          whatever the token's email says. Email can change in the provider; the subject cannot.
+        * **An unlinked account is adopted only on a verified email match.** A first sign-in whose
+          email matches an existing local account is linked to it *only* when the provider says the
+          email is verified. Otherwise an attacker could register at a permissive provider
+          connection with a victim's address and inherit their workspaces. When the provider cannot
+          vouch for the address, the sign-in is refused with an actionable message instead.
+        * **No match creates an account**, with a first workspace, exactly as `/auth/register`
+          does — same code path, so the two providers cannot diverge.
+        * **Suspended or deleted accounts stay closed.** A valid token does not override status.
+        """
+        subject = validate_subject(identity.subject)
+        ip = valid_ip(ip)
+
+        user = self.users.get_by_subject(subject)
+        created = False
+
+        if user is None:
+            email = (identity.email or "").strip().lower()
+            candidate = self.users.get_by_email(email) if email else None
+            if candidate is not None:
+                if not identity.email_verified:
+                    self.audit.record(
+                        action="auth.auth0_link_refused",
+                        actor_user_id=candidate.id,
+                        target_type="user",
+                        target_id=candidate.id,
+                        ip=ip,
+                        user_agent=user_agent,
+                    )
+                    raise AuthError(
+                        "email_unverified",
+                        "an account already exists for this email but the identity provider "
+                        "has not verified it; verify your email and sign in again",
+                        status_code=403,
+                    )
+                user = candidate
+                self.audit.record(
+                    action="auth.auth0_link",
+                    actor_user_id=user.id,
+                    target_type="user",
+                    target_id=user.id,
+                    ip=ip,
+                    user_agent=user_agent,
+                )
+            else:
+                email = email or synthetic_email(subject)
+                try:
+                    user = self.users.create(
+                        email=email,
+                        password_hash=None,  # never store a password for a provider account
+                        display_name=display_name_for(identity),
+                    )
+                except IntegrityError:
+                    # Concurrent first sign-in for the same address. Re-read rather than failing:
+                    # the other request created exactly the row this one would have.
+                    self.db.rollback()
+                    user = self.users.get_by_subject(subject) or self.users.get_by_email(email)
+                    if user is None:
+                        raise
+                else:
+                    created = True
+                    ws_name = f"{display_name_for(identity)[:40]}'s workspace"
+                    self.workspaces.create(
+                        name=ws_name,
+                        slug=self._unique_slug(ws_name),
+                        owner_user_id=user.id,
+                        default_language=self.settings.workspace_default_language,
+                    )
+                    self.audit.record(
+                        action="auth.auth0_register",
+                        actor_user_id=user.id,
+                        target_type="user",
+                        target_id=user.id,
+                        ip=ip,
+                        user_agent=user_agent,
+                    )
+
+        if user.status != "active":
+            raise AuthError(
+                "account_inactive",
+                f"this account is {user.status}; contact an administrator",
+                status_code=403,
+            )
+
+        if apply_identity(user, identity, admin_subjects=self.settings.auth0_admin_subjects):
+            user.auth0_synced_at = datetime.now(UTC)
+        user.last_login_at = datetime.now(UTC)
+        self.audit.record(
+            action="auth.auth0_login",
+            actor_user_id=user.id,
+            target_type="user",
+            target_id=user.id,
+            ip=ip,
+            user_agent=user_agent,
+            detail={"created": created},
+        )
+        self.db.flush()
+        return self._issue_session(user, ip=ip, user_agent=user_agent)
+
     # ---------------------------------------------------------------- login
     def login(
         self,
@@ -229,7 +352,26 @@ class AuthService:
                 "invalid_credentials", "email or password is incorrect", status_code=401
             )
 
-        if not self.passwords.verify(user.password_hash, password):
+        # An account created through Auth0 has no local password. Treat a password attempt on it
+        # exactly like a wrong password — including the dummy verify, so response timing does not
+        # reveal which accounts are provider-only. Never let a NULL hash reach the verifier.
+        stored_hash = user.password_hash
+        if stored_hash is None:
+            self.passwords.dummy_verify()
+            if self.throttle:
+                self.throttle.record_failure(email, ip)
+            self.audit.record(
+                action="auth.login_failed",
+                actor_user_id=user.id,
+                ip=ip,
+                user_agent=user_agent,
+                detail={"reason": "passwordless_account"},
+            )
+            raise AuthError(
+                "invalid_credentials", "email or password is incorrect", status_code=401
+            )
+
+        if not self.passwords.verify(stored_hash, password):
             if self.throttle:
                 self.throttle.record_failure(email, ip)
             self.audit.record(
@@ -247,7 +389,7 @@ class AuthService:
             raise AuthError("forbidden", f"account is {user.status}", status_code=403)
 
         # Transparent upgrade if Argon2 parameters changed since the hash was created.
-        if self.passwords.needs_rehash(user.password_hash):
+        if self.passwords.needs_rehash(stored_hash):
             user.password_hash = self.passwords.hash(password)
 
         if self.throttle:

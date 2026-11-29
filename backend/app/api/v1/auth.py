@@ -7,6 +7,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from app.api.deps import (
     ApiError,
+    Auth0ValidatorDep,
     AuthDep,
     AuthServiceDep,
     CSRFDep,
@@ -16,6 +17,7 @@ from app.api.deps import (
 from app.api.schemas import UserOut, workspace_memberships
 from app.db.repositories import WorkspaceRepository
 from app.services.auth import AuthError
+from app.services.auth0 import Auth0Error
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -195,7 +197,9 @@ def get_me(
     memberships = workspace_memberships(
         WorkspaceRepository(auth.db).list_for_user(user_id=auth_ctx.user.id)
     )
-    if settings.csrf_enabled:
+    # A request authenticated by an Auth0 access token has no session row, hence no CSRF digest:
+    # there is nothing to rotate and no cookie-authenticated surface to protect on this path.
+    if settings.csrf_enabled and auth_ctx.session_row is not None:
         existing = request.cookies.get(CSRF_COOKIE)
         if existing and auth.verify_csrf(auth_ctx.session_row, existing):
             # Normal path: keep the token the page already holds, just extend its lifetime.
@@ -209,3 +213,116 @@ def get_me(
             _set_csrf_cookie(response, settings, token)
             auth.db.commit()
     return UserOut.from_model(auth_ctx.user, memberships)
+
+
+# --------------------------------------------------------------------------- auth0
+#
+# The browser performs the Authorization Code + PKCE flow itself (SPA) and receives an access token.
+# It then posts that token here, once, to obtain the session cookie the rest of the UI already
+# knows how to use. Two consequences worth stating:
+#
+#   * no client secret is used or needed — PKCE replaces it for public clients;
+#   * the access token is verified server-side before any account is created or linked, so posting a
+#     forged token achieves nothing beyond a 401.
+#
+# Sending the token in the request body (not a URL) keeps it out of server logs and browser history.
+
+
+class Auth0ConfigResponse(BaseModel):
+    """What the SPA needs to start a sign-in. Public by design — these values are not secrets.
+
+    `AUTH0_CLIENT_SECRET` and Management API credentials are deliberately absent, and will never be
+    added here: this response is served to every browser.
+    """
+
+    enabled: bool
+    domain: str | None = None
+    client_id: str | None = None
+    audience: str | None = None
+    issuer: str | None = None
+    callback_url: str | None = None
+    logout_url: str | None = None
+    # True when local email/password login should stay visible alongside the provider.
+    allow_local: bool = True
+
+
+class Auth0ExchangeRequest(BaseModel):
+    # Bounded to keep a hostile client from making the server do arbitrarily large work.
+    access_token: str = Field(min_length=20, max_length=4096)
+
+
+@router.get(
+    "/auth0/config",
+    response_model=Auth0ConfigResponse,
+    summary="Get Auth0 Config",
+    dependencies=[Depends(_AUTH_RATE_LIMIT)],
+)
+def auth0_config(settings: SettingsDep) -> Auth0ConfigResponse:
+    """Public runtime configuration for the sign-in page.
+
+    The frontend needs the tenant domain and client id to build an authorize URL. They are read at
+    request time rather than baked into the bundle at build time, so one image can be deployed
+    against several tenants without a rebuild.
+    """
+    return Auth0ConfigResponse(
+        enabled=settings.auth0_configured,
+        domain=settings.auth0_issuer or None,
+        client_id=settings.auth0_client_id,
+        audience=settings.auth0_audience,
+        issuer=settings.auth0_issuer or None,
+        callback_url=settings.auth0_callback_url,
+        logout_url=settings.auth0_logout_url,
+        allow_local=settings.auth_mode != "auth0",
+    )
+
+
+@router.post(
+    "/auth0/exchange",
+    response_model=SessionResponse,
+    summary="Exchange Auth0 Token",
+    dependencies=[Depends(_AUTH_RATE_LIMIT)],
+)
+def auth0_exchange(
+    payload: Auth0ExchangeRequest,
+    request: Request,
+    response: Response,
+    auth: AuthServiceDep,
+    validator: Auth0ValidatorDep,
+    settings: SettingsDep,
+) -> SessionResponse:
+    """Verify an Auth0 access token and start an application session for its subject.
+
+    This is the single point where the provider's identity enters the application. Everything
+    after it — the cookie, CSRF, workspace scoping — is identical to the local flow, so there is
+    no second authorization path to keep in sync.
+    """
+    if not settings.auth0_configured:
+        raise ApiError(
+            "auth0_not_configured",
+            "this deployment does not have Auth0 configured",
+            status_code=503,
+        )
+    try:
+        identity = validator.verify(payload.access_token)
+    except Auth0Error as exc:
+        raise ApiError(
+            exc.code,
+            exc.detail,
+            status_code=exc.status_code,
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    try:
+        result = auth.login_with_identity(
+            identity,
+            ip=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+    except AuthError as exc:
+        auth.db.commit()  # keep the refusal in the audit log
+        raise ApiError(exc.code, exc.detail, status_code=exc.status_code) from exc
+
+    auth.db.commit()
+    _set_session_cookie(response, settings, result.session_token)
+    _set_csrf_cookie(response, settings, result.csrf_token)
+    return _session_payload(auth, result)
