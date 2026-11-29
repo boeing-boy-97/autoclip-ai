@@ -23,6 +23,7 @@ Environment = Literal["development", "test", "production"]
 StorageBackend = Literal["local", "s3"]
 AIProvider = Literal["none", "openai", "anthropic", "google", "openai_compatible"]
 ASRProvider = Literal["local", "openai", "deepgram", "assemblyai"]
+AuthMode = Literal["local", "auth0"]
 
 PLACEHOLDER_MARKERS = ("REPLACE_ME", "changeme", "CHANGE_ME", "your-", "xxxx")
 
@@ -161,6 +162,39 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     deepgram_api_key: str | None = None
     hf_token: str | None = None
+
+    # ---------------------------------------------------------------- Auth0 (identity provider)
+    #
+    # `AUTH_MODE` is the single switch that decides who verifies credentials:
+    #
+    #   local  — the application verifies the email/password itself (the original behaviour).
+    #   auth0  — Auth0 verifies the human; the application verifies the resulting OIDC tokens.
+    #
+    # The default is `local` on purpose: adding this integration must not break a running
+    # deployment, and a half-configured tenant should fail loudly rather than silently fall back to
+    # authenticating on its own. Preflight refuses to start in `auth0` mode when these are missing.
+    auth_mode: AuthMode = "local"
+    auth0_domain: str | None = Field(default=None, validation_alias=AliasChoices("AUTH0_DOMAIN"))
+    auth0_client_id: str | None = None
+    # Server-only: the confidential client used by Auth0's `login_hint`/logout helpers. It must
+    # never reach the browser bundle. Required only when the app needs a Management API token.
+    auth0_client_secret: str | None = None
+    # The API identifier created in Auth0 ("APIs" → "Identifier"). Also the token `aud` claim.
+    auth0_audience: str | None = None
+    auth0_callback_url: str | None = None
+    auth0_logout_url: str | None = None
+    # HS256 signing secret for the post-login session cookie. Unused by the RS256 (JWKS) path,
+    # which is the recommended configuration; kept for tenants that sign their own tokens.
+    auth0_secret: str | None = None
+    # Where the SPA starts the Authorization Code + PKCE flow. Empty means "same origin", which
+    # is what the bundled frontend uses.
+    auth0_web_origin: str = ""
+    # Comma-separated Auth0 `sub` values that receive platform administration. Administrator
+    # rights are decided server-side from this list; no token claim or frontend value can grant
+    # them, so a user cannot promote themselves.
+    auth0_admin_subs: str = ""
+    # Clock skew tolerated when validating `exp`/`iat`, in seconds.
+    auth0_leeway_seconds: int = 30
 
     # ---------------------------------------------------------------- YouTube (optional)
     youtube_client_id: str | None = None
@@ -334,6 +368,70 @@ class Settings(BaseSettings):
             keyring.setdefault(int(version.strip()), key.strip())
         return keyring
 
+    # ---------------------------------------------------------------- auth0 helpers
+    @property
+    def auth0_configured(self) -> bool:
+        """Every value the token validator needs is present.
+
+        Deliberately narrow: `AUTH0_CLIENT_SECRET` and `AUTH0_SECRET` are *not* required, because
+        the authorization-code-with-PKCE path validates RS256 tokens through JWKS and never needs a
+        shared secret. Requiring one here would force every deployment to hold an unnecessary
+        credential.
+        """
+        return bool(self.auth0_domain and self.auth0_client_id and self.auth0_audience)
+
+    @property
+    def auth0_issuer(self) -> str:
+        """The `iss` claim, which is always the bare HTTPS tenant URL."""
+        domain = (self.auth0_domain or "").strip().rstrip("/")
+        if not domain:
+            return ""
+        if not domain.startswith("https://"):
+            domain = f"https://{domain}"
+        return domain
+
+    @property
+    def auth0_jwks_url(self) -> str:
+        return f"{self.auth0_issuer}/.well-known/jwks.json"
+
+    @property
+    def auth0_admin_subjects(self) -> frozenset[str]:
+        """Configured administrator subjects, parsed once and compared exactly."""
+        return frozenset(x.strip() for x in self.auth0_admin_subs.split(",") if x.strip())
+
+    @property
+    def auth0_missing_env(self) -> list[str]:
+        missing: list[str] = []
+        if not self.auth0_domain:
+            missing.append("AUTH0_DOMAIN")
+        if not self.auth0_client_id:
+            missing.append("AUTH0_CLIENT_ID")
+        if not self.auth0_audience:
+            missing.append("AUTH0_AUDIENCE")
+        return missing
+
+    @field_validator("auth0_domain")
+    @classmethod
+    def _normalize_auth0_domain(cls, value: str | None) -> str | None:
+        """Accept `tenant.eu.auth0.com` or `https://tenant.eu.auth0.com/` and store the bare host.
+
+        The issuer string is built from this, and a trailing slash or a stray scheme produces the
+        classic `iss` mismatch that Auth0's own troubleshooting page is written about.
+        """
+        if not value:
+            return None
+        cleaned = value.strip().rstrip("/")
+        if cleaned.startswith("https://"):
+            cleaned = cleaned[len("https://") :]
+        elif cleaned.startswith("http://"):
+            cleaned = cleaned[len("http://") :]
+        if "/" in cleaned:
+            raise ValueError(
+                "AUTH0_DOMAIN must be the bare tenant host (for example "
+                "'my-tenant.eu.auth0.com'), not a full URL with a path"
+            )
+        return cleaned or None
+
     @property
     def youtube_configured(self) -> bool:
         """True only when a usable OAuth client is present. Never assume."""
@@ -356,6 +454,12 @@ class Settings(BaseSettings):
         the product never substitutes fake behaviour for a missing integration.
         """
         return {
+            "auth0": {
+                "configured": self.auth0_configured,
+                "mode": self.auth_mode,
+                "missing_env": [] if self.auth0_configured else self.auth0_missing_env,
+                "issuer": self.auth0_issuer or None,
+            },
             "youtube": {
                 "configured": self.youtube_configured,
                 "missing_env": []

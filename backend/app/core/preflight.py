@@ -197,6 +197,52 @@ def check(settings: Settings, role: ProcessRole | None = None) -> list[Issue]:
                 )
             )
 
+    # ---------------------------------------------------------------- identity provider
+    # Checked for every process role, not just the API: a worker that starts against a tenant-less
+    # deployment would look healthy while every sign-in fails.
+    if settings.auth_mode == "auth0":
+        if not settings.auth0_configured:
+            issues.append(
+                Issue(
+                    "error",
+                    "auth0_not_configured",
+                    "AUTH_MODE=auth0 but "
+                    f"{', '.join(settings.auth0_missing_env)} missing. Set them, or switch to "
+                    "AUTH_MODE=local to use the built-in email/password login.",
+                )
+            )
+        elif not settings.auth0_issuer.startswith("https://"):
+            issues.append(
+                Issue(
+                    "error",
+                    "auth0_insecure_domain",
+                    "AUTH0_DOMAIN must be served over HTTPS: tokens and the JWKS would otherwise "
+                    "be fetched over plaintext.",
+                )
+            )
+
+        if settings.environment == "production" and not settings.session_cookie_secure:
+            issues.append(
+                Issue(
+                    "error",
+                    "auth0_insecure_cookie",
+                    "SESSION_COOKIE_SECURE=false with AUTH0_DOMAIN set: the session cookie trading "
+                    "in a verified provider token would travel over plaintext.",
+                )
+            )
+
+        if settings.auth0_client_secret and settings.environment == "production":
+            # Not fatal — a Management API client is legitimate — but a reminder of where it must
+            # live, because the usual mistake is to expose it as NEXT_PUBLIC_*.
+            issues.append(
+                Issue(
+                    "warning",
+                    "auth0_client_secret_present",
+                    "AUTH0_CLIENT_SECRET is set. It must stay server-side: never expose it to the "
+                    "web tier, and never prefix it with NEXT_PUBLIC_.",
+                )
+            )
+
     # ---------------------------------------------------------------- limits
     limits = (
         settings.rate_limit_per_minute,

@@ -15,6 +15,33 @@
 | Login throttling | 5 failures/15 min per (email, IP) then exponential lockout; generic error text (no user enumeration) | **[phase 1]** |
 | MFA | TOTP field reserved in the login contract | **[phase 8]** |
 
+### 1.1 Auth0 as identity provider (optional, `AUTH_MODE=auth0`)
+
+Auth0 proves *who a person is*; this application remains the authority for *what they may do*. The
+local password flow is untouched and still the default.
+
+| Control | Decision | Where |
+|---|---|---|
+| Flow | Authorization Code + PKCE (S256), public client, no client secret in the browser | `frontend/lib/auth0.ts` |
+| Token validation | RS256 pinned (no `alg` trust), `iss`, `aud`, `exp`/`nbf` with configurable leeway, `sub` required | `services/auth0.py` |
+| Key rotation | JWKS cached with TTL; an unknown `kid` triggers at most one refetch per floor interval, so validation cannot be turned into an outbound-request amplifier | `services/auth0.py` |
+| Account linking | A linked `sub` wins. An unlinked email match is adopted **only** when the provider marks it verified; otherwise `403 email_unverified`. No duplicate accounts (partial unique index on `auth0_sub`) | `services/auth.py` |
+| Credentials stored | No password is ever written for a provider account (`password_hash` is NULL). A password attempt on such an account is a generic 401, with a dummy hash evaluation to keep timing flat | `services/auth.py` |
+| Session | The access token is exchanged once for the existing `HttpOnly` cookie; it is never put in `localStorage`, and no token is ever written to storage | `frontend/lib/session.tsx` |
+| Provider logout | Local revocation **plus** a redirect through `/v2/logout`; skipping the second step makes a shared machine look as if logout did nothing | `frontend/lib/session.tsx` |
+| Token transport | Posted in a request body, never a query string, so it cannot reach access logs or browser history | `api/v1/auth.py` |
+| Failure mode | `AUTH_MODE=auth0` with a missing variable refuses to boot and names the variable. There is no silent fallback to local authentication | `core/preflight.py` |
+
+### 1.2 Platform administrators
+
+* The only source of truth is `AUTH0_ADMIN_SUBS` — a server-side environment variable.
+* It is never read from a request body, query string, JWT claim, `app_metadata`, or `user_metadata`.
+  A token that claims `roles: ["admin"]` is ignored, and a test asserts exactly that.
+* The flag is re-derived from configuration on every authenticated request, so removal takes effect
+  immediately without a database edit.
+* No endpoint promotes a user. Administrators cannot change their own status, and cannot modify
+  another administrator through the API.
+
 ## 2. Authorization
 
 * Roles: `owner > admin > editor > viewer`. Every route declares `min_role`.

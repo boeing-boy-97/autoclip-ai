@@ -214,6 +214,62 @@ which this sandbox cannot reach; CI has the model). Frontend: **18 vitest tests,
 
 ---
 
+## 0C. Auth0 as identity provider (2026-11-29)
+
+Auth0 is now a supported authentication provider, selectable with `AUTH_MODE=auth0`. The default is
+still `local`, so an existing deployment is unaffected until it is switched deliberately.
+
+**What changed**
+
+| Area | Change |
+|---|---|
+| Backend | `services/auth0.py` (JWKS cache with rotation, RS256-pinned validation), `AuthService.login_with_identity` (linking rules), `api/v1/auth.py` (`/auth0/config`, `/auth0/exchange`), `api/v1/admin.py` (platform admin) |
+| Auth resolution | `deps.current_auth` accepts a session cookie, an Auth0 access token, or an opaque bearer token, and resolves all three to the same `AuthContext`. No second authorization path exists |
+| Database | Migration `0002_auth0_identity`: `users.auth0_sub` (partial unique), `picture_url`, `auth0_synced_at`, `is_platform_admin`; `password_hash` now nullable; `processing_jobs.requested_by_user_id` |
+| Frontend | `lib/auth0.ts` + `lib/pkce.ts` (Authorization Code + PKCE, S256, state, nonce), `app/callback/page.tsx`, provider button on the existing login page, avatar/name in the sidebar |
+| Config | `AUTH_MODE`, `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_AUDIENCE`, `AUTH0_CALLBACK_URL`, `AUTH0_LOGOUT_URL`, `AUTH0_WEB_ORIGIN`, `AUTH0_ADMIN_SUBS`, `AUTH0_LEEWAY_SECONDS`, `AUTH0_CLIENT_SECRET`; all documented in `.env.example` |
+| Docs | `docs/AUTH0.md` (tenant creation, URLs, API, roles, env, deploy, rollback, troubleshooting) |
+
+**Deliberate decisions**
+
+* **Not configured, and not claimed to be.** No tenant exists in this environment and none was
+  invented. The integration is exercised against a generated RSA key pair and a local JWKS server.
+* **No dependency on a Management API.** Login and token validation need no client secret. The M2M
+  variable exists for optional admin tooling and is server-only.
+* **No silent fallback.** A missing variable in `auth0` mode refuses to boot rather than continuing
+  to check passwords itself.
+* **Platform admin is configuration, not a claim.** `AUTH0_ADMIN_SUBS` is the only source; a token
+  claiming `roles: ["admin"]` is ignored.
+* **Refresh tokens are not implemented.** They would require re-running the PKCE flow and have not
+  been tested against a real tenant; shipping an untested refresh path in an auth flow is worse
+  than a session that simply expires and asks the user to sign in again.
+
+**Verified**
+
+`backend/tests/integration/test_auth0.py` — 41 tests with real RSA signing and a real JWKS HTTP
+server: valid/expired/within-leeway tokens, wrong audience, wrong issuer, foreign signing key,
+`alg=none`, HS256 confusion, missing `sub`, missing `exp`, key rotation picked up without restart,
+bounded refetch on unknown `kid`, account adoption on verified email, refusal on unverified email,
+duplicate prevention, no stored password, provider account rejected by the password endpoint,
+placeholder email for email-less identities, profile sync, suspension, cross-user isolation in both
+directions, mass-assignment of `user_id`/`workspace_id`, admin gating, claim-based self-promotion,
+self-suspension, CSRF on admin writes, and token non-leakage in responses and cookies.
+
+Additionally verified live over HTTP against uvicorn in `auth0` mode (locally-served JWKS): config
+endpoint, exchange, expired/wrong-audience/malformed tokens, bearer access to a protected endpoint,
+creation with a bearer credential, refusal of a mixed token+cookie request, admin 403/200/401, and
+`/auth/me` without a session row. Local mode re-verified in the same session: registration and
+password login unchanged, JWT-shaped bearers ignored, admin routes closed.
+
+Sabotage check: temporarily allowing HS256 and disabling audience verification made exactly the
+`test_hs256_token_is_rejected` and `test_wrong_audience_is_rejected` tests fail, then passed again
+when reverted — the negative cases are load-bearing, not decorative.
+
+**Known limitation.** The sandbox cannot reach any `*.auth0.com` host, so no test here has touched a
+real tenant. Everything provider-side is simulated faithfully (real signatures, real JWKS over
+HTTP); the one thing unproven is DNS/TLS to Auth0's CDN, which is covered by the manual checklist in
+`docs/AUTH0.md` §11.
+
 ## 1. Phase 0 deliverables — status
 
 | Deliverable | Status | Artifact |

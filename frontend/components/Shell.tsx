@@ -12,10 +12,59 @@ const NAV = [
   { href: "/jobs", label: "Jobs" },
 ];
 
-const PUBLIC_PATHS = ["/login", "/register"];
+// `/callback` is public because it runs *before* a session exists: the whole point of that page is
+// to exchange a provider code for one. It is exempt from the redirect-to-login guard, and the
+// page itself sends an authenticated visitor on to the dashboard.
+const PUBLIC_PATHS = ["/login", "/register", "/callback"];
+
+/**
+ * The signed-in avatar.
+ *
+ * When the provider supplies a picture it is rendered directly; otherwise initials are drawn from
+ * the display name. `referrerPolicy="no-referrer"` matters: the image URL comes from Auth0 and is
+ * a third-party request, so it must not leak the page the user is looking at.
+ */
+function Avatar({ name, src }: { name: string; src?: string | null }) {
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+  if (src) {
+    return (
+      // A remote avatar; next/image would require every tenant's CDN domain in next.config at
+      // build time, which defeats the whole point of runtime tenant configuration.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        className="avatar"
+        src={src}
+        alt=""
+        width={28}
+        height={28}
+        referrerPolicy="no-referrer"
+        style={{ borderRadius: "50%", flexShrink: 0 }}
+      />
+    );
+  }
+  return (
+    <span className="avatar avatar-initials" aria-hidden="true">
+      {initials || "?"}
+    </span>
+  );
+}
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  const { status, error: sessionError, refresh, workspace, workspaces, logout, selectWorkspace } = useSession();
+  const {
+    status,
+    error: sessionError,
+    refresh,
+    user,
+    workspace,
+    workspaces,
+    logout,
+    selectWorkspace,
+  } = useSession();
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const pathname = usePathname();
@@ -77,6 +126,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="sidebar-foot">
+          {user && (
+            <div className="row" style={{ gap: 8, marginBottom: 10 }}>
+              <Avatar name={user.display_name} src={user.picture_url} />
+              <div className="truncate" style={{ minWidth: 0 }}>
+                <div className="truncate" style={{ fontWeight: 600, fontSize: 13 }}>
+                  {user.display_name}
+                </div>
+                <div className="faint truncate" style={{ fontSize: 12 }}>
+                  {user.email}
+                </div>
+              </div>
+            </div>
+          )}
           {workspaces.length > 1 ? (
             <select
               className="select"

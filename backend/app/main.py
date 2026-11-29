@@ -133,6 +133,35 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json" if s.docs_enabled else None,
     )
 
+    # Declare the two credentials the API accepts so the generated schema is honest about them.
+    # This is documentation, not enforcement: `deps.current_auth` still rejects every request that
+    # arrives without a valid credential, and a schema annotation has never protected a route.
+    _security_schemes = {
+        "sessionCookie": {
+            "type": "apiKey",
+            "in": "cookie",
+            "name": s.session_cookie_name,
+            "description": "Session cookie issued by /auth/login or /auth/auth0/exchange.",
+        },
+        "bearerAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Auth0 access token (RS256, verified against the tenant's JWKS).",
+        },
+    }
+
+    def _openapi() -> dict:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = original_openapi()
+        schema.setdefault("components", {})["securitySchemes"] = _security_schemes
+        app.openapi_schema = schema
+        return schema
+
+    original_openapi = app.openapi
+    app.openapi = _openapi  # type: ignore[method-assign]
+
     if s.trusted_host_list != ["*"]:
         # Only enforced when configured: the default keeps local dev and TestClient working,
         # while a deployment that sets TRUSTED_HOSTS gets Host-header validation.
@@ -258,6 +287,7 @@ def create_app() -> FastAPI:
 
     # Routers are imported inside the factory so environment-dependent settings are read
     # first; noqa: PLC0415 is deliberate for the whole block.
+    from app.api.v1.admin import router as admin_router
     from app.api.v1.analysis import router as analysis_router
     from app.api.v1.auth import router as auth_router
     from app.api.v1.clips import router as clips_router
@@ -319,6 +349,7 @@ def create_app() -> FastAPI:
     app.include_router(analysis_router, prefix=s.api_prefix)
     app.include_router(jobs_router, prefix=s.api_prefix)
     app.include_router(clips_router, prefix=s.api_prefix)
+    app.include_router(admin_router, prefix=s.api_prefix)
 
     # ------------------------------------------------------------ health
     @app.get("/api/v1/health/livez", tags=["System"], summary="Liveness probe")

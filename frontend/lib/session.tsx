@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import { ApiError, api, setCsrfToken } from "./api";
+import { type Auth0Config, buildLogoutUrl } from "./auth0";
 import { readPreference, writePreference } from "./preference";
 import type { Session, WorkspaceSummary } from "./types";
 
@@ -23,6 +24,8 @@ type SessionState = {
   workspace: WorkspaceSummary | null;
   workspaces: WorkspaceSummary[];
   login: (email: string, password: string) => Promise<void>;
+  /** Exchange the Auth0 token obtained by the callback for an application session. */
+  completeAuth0Login: (accessToken: string, returnTo?: string) => Promise<void>;
   register: (input: {
     email: string;
     password: string;
@@ -30,6 +33,10 @@ type SessionState = {
     workspace_name: string;
   }) => Promise<void>;
   logout: () => Promise<void>;
+  /** Sign out of this application only, leaving the provider session intact. */
+  logoutLocal: () => Promise<void>;
+  /** Public provider settings. Null until loaded, and null when the provider is unavailable. */
+  auth0: Auth0Config | null;
   selectWorkspace: (workspaceId: string) => void;
   refresh: () => Promise<void>;
 };
@@ -44,6 +51,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const revision = useRef(0);
   const [user, setUser] = useState<Session["user"] | null>(null);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  // Public provider settings, fetched once. Held in state rather than imported so a single build
+  // can be pointed at a different tenant by configuration alone.
+  const [auth0, setAuth0] = useState<Auth0Config | null>(null);
 
   const workspaces = useMemo(() => user?.workspaces ?? [], [user]);
   const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0] ?? null;
@@ -77,6 +87,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    let cancelled = false;
+    // A failure here must not break sign-in with a password: Auth0 being unreachable is a
+    // degraded state, not a fatal one.
+    api<Auth0Config>("/api/v1/auth/auth0/config")
+      .then((config) => {
+        if (!cancelled) setAuth0(config);
+      })
+      .catch(() => {
+        if (!cancelled) setAuth0(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const login = useCallback(
     async (email: string, password: string) => {
@@ -115,7 +141,45 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [router],
   );
 
+  const completeAuth0Login = useCallback(
+    async (accessToken: string, returnTo = "/dashboard") => {
+      ++revision.current;
+      // The token is verified server-side and immediately exchanged for the ordinary session
+      // cookie. It is never stored: after this call the browser holds only HttpOnly cookies.
+      const session = await api<Session>("/api/v1/auth/auth0/exchange", {
+        method: "POST",
+        body: { access_token: accessToken },
+      });
+      setCsrfToken(session.csrf_token);
+      setUser(session.user);
+      setStatus("authenticated");
+      setWorkspaceId(session.user.workspaces[0]?.id ?? null);
+      router.push(returnTo);
+    },
+    [router],
+  );
+
   const logout = useCallback(async () => {
+    ++revision.current;
+    try { await api("/api/v1/auth/logout", { method: "POST" }); }
+    catch (error) { if (!(error instanceof ApiError) || error.status !== 401) throw error; }
+    setCsrfToken(null);
+    setUser(null);
+    setStatus("anonymous");
+
+    // Ending the local session is not the same as ending the provider's. Without this second step
+    // the next `/authorize` completes silently from the Auth0 cookie, so a shared computer appears
+    // to ignore the logout entirely.
+    const providerLogout = auth0?.enabled ? buildLogoutUrl(auth0) : null;
+    if (providerLogout) {
+      window.location.assign(providerLogout);
+      return;
+    }
+    router.push("/login");
+  }, [router, auth0]);
+
+  /** Sign out locally only — used when the provider logout URL is unavailable. */
+  const logoutLocal = useCallback(async () => {
     ++revision.current;
     try { await api("/api/v1/auth/logout", { method: "POST" }); }
     catch (error) { if (!(error instanceof ApiError) || error.status !== 401) throw error; }
@@ -140,10 +204,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       login,
       register,
       logout,
+      logoutLocal,
+      completeAuth0Login,
+      auth0,
       selectWorkspace,
       refresh,
     }),
-    [status, error, user, workspace, workspaces, login, register, logout, selectWorkspace, refresh],
+    [
+      status,
+      error,
+      user,
+      workspace,
+      workspaces,
+      login,
+      register,
+      logout,
+      logoutLocal,
+      completeAuth0Login,
+      selectWorkspace,
+      refresh,
+      auth0,
+    ],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

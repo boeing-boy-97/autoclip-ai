@@ -11,6 +11,10 @@ export type User = {
   id: string;
   email: string;
   display_name: string;
+  /** Provider-supplied avatar URL; absent for accounts that only ever signed in locally. */
+  picture_url?: string | null;
+  /** Platform-wide administration, decided server-side from configuration. */
+  is_platform_admin?: boolean;
   workspaces: WorkspaceSummary[];
 };
 
