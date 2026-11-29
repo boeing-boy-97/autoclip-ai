@@ -223,10 +223,43 @@ warning is attributable to the service that owns it. Read the deploy log rather 
 ## 7. Frontend
 
 Deploy `frontend/` as a separate service (it is a Next.js app, `output: standalone`).
-Set `API_INTERNAL_URL` to the API's **internal** URL and keep the `/api/v1/*` rewrite: the session
-cookie then stays first-party and CORS is not part of the auth story. Add the frontend origin to
-`CORS_ALLOWED_ORIGINS` anyway (for direct API calls and the preflight requests the browser makes),
+
+### The API proxy
+
+`/api/v1/*` is proxied by a **Route Handler** (`frontend/app/api/v1/[...path]/route.ts`), not by a
+`rewrites()` entry. This matters more than it sounds:
+
+* A rewrite's destination is baked into `.next/routes-manifest.json` at build time. On any host that
+  builds in a clean container (Vercel, CI, a separate build step), `API_INTERNAL_URL` is absent
+  during the build and the destination silently became `http://127.0.0.1:8000` — the *build machine's*
+  loopback. The site rendered, but every API call failed and users saw only "Could not verify your
+  session".
+* The handler reads `API_INTERNAL_URL` **per request**, so it only has to be set on the running
+  deployment. It also forwards multiple `Set-Cookie` headers separately (login sets two) and passes
+  `307` redirects through instead of following them (media downloads redirect to a signed S3 URL).
+
+Set it to the API's URL, with no trailing slash:
+
+| Host | Value |
+|---|---|
+| Vercel + Render | `https://autoclip-api.onrender.com` |
+| docker compose | `http://api:8000` |
+| local dev | `http://localhost:8000` |
+
+If it is unset, the proxy falls back to `http://127.0.0.1:8000`, which is only correct for a
+single-machine deployment. When that fallback is unreachable the proxy answers
+`502 upstream_unreachable` naming `API_INTERNAL_URL`, rather than a generic failure. A `504
+upstream_timeout` means the API was reachable but slow; `API_PROXY_TIMEOUT_MS` controls the limit.
+
+The session cookie stays first-party, so CORS is not part of the auth story. Add the frontend origin
+to `CORS_ALLOWED_ORIGINS` anyway (for direct API calls and the preflight requests the browser makes),
 and set `PUBLIC_WEB_URL` / `PUBLIC_API_URL` to the real domains.
+
+### Request body size
+
+Vercel serverless functions cap a request body at ~4.5 MB. Video uploads therefore cannot go
+through a Vercel-hosted proxy and need either a container host for the frontend or a direct-to-S3
+upload path. The proxy streams bodies, so it is not limited by memory — only by that platform cap.
 
 ---
 

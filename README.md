@@ -167,10 +167,19 @@ npm --prefix frontend run build
 npm --prefix frontend start -- --hostname 0.0.0.0
 ```
 
-The browser uses same-origin `/api/v1` requests. Set `API_INTERNAL_URL` **before building** the
-frontend when the backend is not at `http://127.0.0.1:8000`. The Docker build defaults to
-`http://api:8000`; override with `--build-arg API_INTERNAL_URL=...` for another internal host.
-A runtime-only environment change does not rebuild Next.js rewrites.
+The browser uses same-origin `/api/v1` requests, proxied to the API by a Route Handler
+(`frontend/app/api/v1/[...path]/route.ts`) that reads `API_INTERNAL_URL` **at request time**. Set it
+on the running frontend service — no rebuild is needed to change it — when the backend is not at
+`http://127.0.0.1:8000`:
+
+| Where | Value |
+|---|---|
+| local dev | `http://localhost:8000` |
+| docker compose | `http://api:8000` |
+| Vercel (frontend) + Render (API) | the API's public URL, e.g. `https://autoclip-api.onrender.com` |
+
+If the target is unreachable the proxy answers `502 upstream_unreachable` and names the variable;
+`504 upstream_timeout` means it was reachable but slow. See `docs/DEPLOY.md` §7.
 
 See [the engineering audit](docs/ENGINEERING_AUDIT.md) for implemented repairs, actual test
 results, and outstanding production gates. The older status/review documents are historical.

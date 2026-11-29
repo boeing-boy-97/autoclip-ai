@@ -44,7 +44,7 @@ cd ../frontend && npm ci && npm run dev
 ```
 Internet → CDN/WAF → reverse proxy (TLS)
                       ├── /            → web (Next.js, ≥2 replicas)
-                      ├── /api/proxy/* → api  (FastAPI, ≥2 replicas)   [server-side rewrite]
+                      ├── /api/v1/*    → api  (FastAPI, ≥2 replicas)   [route handler, per-request target]
                       └── /metrics     → internal only
 api + workers → managed Postgres (PITR) / Redis (AOF) / S3
 beat → exactly ONE replica, `--lock` guarded

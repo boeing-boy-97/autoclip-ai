@@ -77,8 +77,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setCsrfToken(null);
         setUser(null);
         setStatus("anonymous");
+      } else if (error instanceof ApiError) {
+        // The API answered, but not usefully. Say what it said: "could not verify your session"
+        // is true of a 502 from the proxy, a 503 from a missing database and a 500 from a bug
+        // alike, and tells whoever is looking at it nothing they can act on.
+        setError(
+          error.status >= 500
+            ? `The server could not complete the request (${error.code}). ${error.detail}`
+            : error.detail,
+        );
+        setStatus("error");
       } else {
-        setError("Could not verify your session. Check your connection and try again.");
+        // No response at all: the browser could not reach the app's own API route.
+        setError(
+          "The app could not reach its server. Check your connection and try again.",
+        );
         setStatus("error");
       }
     }
