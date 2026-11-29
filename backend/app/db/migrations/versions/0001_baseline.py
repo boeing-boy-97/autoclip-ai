@@ -797,8 +797,15 @@ def _extension_available(conn, name: str) -> bool:  # noqa: ANN001
 def upgrade() -> None:
     conn = op.get_bind()
 
-    # pgcrypto: gen_random_uuid(); citext: case-insensitive email/slug. Both are required.
-    conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+    # citext (case-insensitive email/slug) and pg_trgm (trigram indexes) are genuinely required:
+    # the schema uses `citext` as a column type, so a missing extension cannot be worked around.
+    #
+    # pgcrypto is NOT required. It is only ever used for `gen_random_uuid()`, which has been
+    # built into PostgreSQL 13+ as `pg_catalog.gen_random_uuid()`. Rendering the extension
+    # unconditional made the whole migration abort on a managed Postgres that does not ship it —
+    # a deploy that fails before the API ever starts. Try it (a pre-13 database still needs it),
+    # and continue if it is unavailable.
+    _extension_available(conn, "pgcrypto")
     conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS citext"))
     conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
     has_vector = _extension_available(conn, "vector")

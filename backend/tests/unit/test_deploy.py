@@ -389,7 +389,10 @@ class TestRenderBlueprint:
     @pytest.fixture(scope="class")
     @classmethod
     def data(cls) -> dict:
-        return yaml.safe_load((REPO_ROOT / "deploy" / "render.yaml").read_text())
+        # Render reads `render.yaml` from the repository root only, so that is the file that
+        # has to be correct. Reading the deploy/ copy let the root file drift without a test
+        # noticing — which is exactly how a blueprint ends up somewhere Render never looks.
+        return yaml.safe_load((REPO_ROOT / "render.yaml").read_text())
 
     def test_services_are_the_four_process_types(self, data):
         kinds = [(svc["type"], svc["name"]) for svc in data["services"]]
@@ -471,3 +474,61 @@ class TestDeployDocs:
 
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+class TestPaasDeployBlockers:
+    """The specific reasons a Render deploy failed, so none of them can come back silently."""
+
+    def test_blueprint_is_where_render_looks_for_it(self):
+        """Render reads only the root `render.yaml`. It lived in deploy/ and was never found."""
+        assert (REPO_ROOT / "render.yaml").is_file()
+        data = yaml.safe_load((REPO_ROOT / "render.yaml").read_text())
+        names = {svc["name"] for svc in data["services"]}
+        assert {"autoclip-api", "autoclip-worker", "autoclip-beat"} <= names
+
+    def test_dockerfile_pins_the_debian_release(self):
+        """An unpinned `-slim` floated to Debian 13, where libsm6 became libsm6t64."""
+        body = (BACKEND / "Dockerfile").read_text()
+        first = next(line for line in body.splitlines() if line.startswith("FROM "))
+        assert "slim" in first
+        assert "bookworm" in first or "bullseye" in first, (
+            f"base image must pin a Debian release, got: {first}"
+        )
+
+    def test_trusted_hosts_allows_the_platform_health_probe(self, monkeypatch):
+        """The probe sends `Host: localhost`; a strict TRUSTED_HOSTS answered 400, rolling back."""
+        from fastapi.testclient import TestClient
+
+        from app.core.config import get_settings
+        from app.main import create_app
+
+        monkeypatch.setenv("SECRET_KEY", base64.b64encode(b"k" * 32).decode())
+        monkeypatch.setenv("SECRET_ENCRYPTION_KEY", base64.b64encode(b"e" * 32).decode())
+        monkeypatch.setenv("PASSWORD_PEPPER", "p" * 20)
+        monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@127.0.0.1:1/none")
+        monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+        monkeypatch.setenv("TRUSTED_HOSTS", "api.example.com")
+        monkeypatch.setenv("ENVIRONMENT", "development")
+        get_settings.cache_clear()
+        try:
+            client = TestClient(create_app())
+            for host in ("localhost", "127.0.0.1", "api.example.com"):
+                response = client.get("/api/v1/health/livez", headers={"host": host})
+                assert response.status_code == 200, (host, response.status_code)
+            # A genuinely foreign host is still refused.
+            assert (
+                client.get("/api/v1/health/livez", headers={"host": "evil.example"}).status_code
+                == 400
+            )
+        finally:
+            get_settings.cache_clear()
+
+    def test_baseline_does_not_require_pgcrypto(self):
+        """gen_random_uuid() is built in since PG13; an unconditional CREATE EXTENSION broke."""
+        body = (BACKEND / "app" / "db" / "migrations" / "versions" / "0001_baseline.py").read_text()
+        upgrade_region = body.split("def upgrade()")[1]
+        head = upgrade_region.split("def downgrade()")[0]
+        assert 'conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))' not in head
+        assert '_extension_available(conn, "pgcrypto")' in head
+        # citext is a column type, so it must stay a hard requirement.
+        assert "CREATE EXTENSION IF NOT EXISTS citext" in head

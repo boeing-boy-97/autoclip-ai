@@ -324,6 +324,9 @@ class Settings(BaseSettings):
         if self.celery_broker_url is None:
             object.__setattr__(self, "celery_broker_url", self.redis_url)
         if self.celery_result_backend is None:
+            # Same instance as the broker, deliberately. Some managed Redis services (Upstash,
+            # and others) disable `SELECT`, so pointing the result backend at database 1 would
+            # break those hosts outright. Result growth is bounded by `result_expires` instead.
             object.__setattr__(self, "celery_result_backend", self.redis_url)
         return self
 

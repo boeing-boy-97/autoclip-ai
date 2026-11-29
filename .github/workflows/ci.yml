@@ -269,3 +269,59 @@ jobs:
             backend/app/ || true)
           if [ -n "$HITS" ]; then echo "$HITS"; echo "::error::found test/fake logic in app/"; exit 1; fi
           echo "clean"
+
+  # ---------------------------------------------------------------- deployable image
+  docker-image:
+    name: Backend image builds
+    runs-on: ubuntu-latest
+    # The image is the ONLY artifact a PaaS deploys, and it was never built in CI. That is how a
+    # base-image change broke `apt-get install libsm6` (renamed to libsm6t64 on Debian 13) without
+    # any check failing: every other job installs dependencies on the runner instead of in the
+    # image. This builds the production target exactly as Render would, then proves the entrypoint
+    # scripts run under the interpreter the image actually provides.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build production target
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./backend/Dockerfile
+          target: production
+          push: false
+          load: true
+          tags: autoclip-backend:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: The tools the pipeline needs are present
+        run: |
+          docker run --rm --entrypoint sh autoclip-backend:ci -c '
+            set -e
+            ffmpeg -version | head -1
+            ffprobe -version | head -1
+            # These are the filters rendering and audio normalisation actually call.
+            ffmpeg -hide_banner -filters 2>/dev/null | grep -q loudnorm
+            ffmpeg -hide_banner -filters 2>/dev/null | grep -q ass
+            ffmpeg -hide_banner -filters 2>/dev/null | grep -q freezedetect
+            python -c "import fastapi, celery, boto3, psycopg, PIL; print(\"imports ok\")"
+          '
+
+      - name: Entrypoint scripts run under the image interpreter
+        # `dockerCommand` bypasses the image ENTRYPOINT and runs the script through the shell, so
+        # the scripts must work with `python` on PATH — not just as the container CMD. This catches
+        # the "No module named uvicorn" failure without needing a database.
+        run: |
+          docker run --rm --entrypoint sh autoclip-backend:ci -c '
+            set -e
+            test -x /app/scripts/start_api.sh
+            test -x /app/scripts/start_worker.sh
+            test -x /app/scripts/start_beat.sh
+            test -x /app/scripts/release.sh
+            command -v python
+            python -c "import uvicorn, celery, alembic; print(\"entrypoint deps ok\")"
+            # The config module must import with only the required settings present.
+            python -c "import sys; sys.path.insert(0, \"/app\"); import app.main; print(\"app imports ok\")"
+          '
