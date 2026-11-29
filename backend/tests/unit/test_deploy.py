@@ -532,3 +532,55 @@ class TestPaasDeployBlockers:
         assert '_extension_available(conn, "pgcrypto")' in head
         # citext is a column type, so it must stay a hard requirement.
         assert "CREATE EXTENSION IF NOT EXISTS citext" in head
+
+
+class TestRepoRootResolution:
+    """The API crashed at import in the container because of a fixed `parents[N]` depth.
+
+    In a checkout the source is at `backend/app/...`; in the image it is copied to `/app`, so the
+    same file has one fewer ancestor. `Path(__file__).parents[4]` raised IndexError while
+    `deps.py` was imported — before any code could run — so the API could never start. One level
+    shallower, `parents[3]` did not raise: it silently resolved to `/`, which is worse.
+    """
+
+    def test_resolves_the_checkout_layout(self):
+        from app.core.paths import REPO_ROOT, find_repo_root
+
+        assert (REPO_ROOT / "config" / "scoring.yaml").is_file()
+        assert find_repo_root() == REPO_ROOT
+
+    def test_resolves_a_container_shaped_tree(self, tmp_path):
+        """A tree with `/app/app/...` and `/app/config` must resolve to its root, not raise."""
+        from app.core.paths import BACKEND_DIR, find_repo_root
+
+        # /<tmp>/app/app  and  /<tmp>/app/config
+        root = tmp_path / "app"
+        (root / "app").mkdir(parents=True)
+        (root / "config").mkdir()
+        assert find_repo_root(root / "app") == root
+        # No marker anywhere -> a stable fallback, never an exception.
+        assert find_repo_root(tmp_path) == BACKEND_DIR
+
+    def test_no_module_depends_on_a_fixed_ancestor_depth_for_config(self):
+        """`config/` must be found by searching upwards, not by counting parents.
+
+        `parents[N]` with a small N does not fail loudly in the image — it returns `/` — so this
+        guards the two places that resolve repository-level paths.
+        """
+        import re
+
+        offenders = []
+        for path in (BACKEND / "app").rglob("*.py"):
+            # Ignore comments and docstrings that explain this very bug.
+            lines = [line.split("#", 1)[0] for line in path.read_text().splitlines()]
+            body = "\n".join(lines)
+            for match in re.finditer(r"parents\[(\d)\]", body):
+                depth = int(match.group(1))
+                # parents[2] is legitimately used to find `alembic.ini`, which sits beside `app/`
+                # in both layouts. Anything deeper is a checkout-only assumption.
+                if depth >= 3:
+                    offenders.append(f"{path.relative_to(BACKEND)}: parents[{depth}]")
+        assert not offenders, (
+            "these resolve paths by ancestor count, which breaks in the container: "
+            + ", ".join(offenders)
+        )

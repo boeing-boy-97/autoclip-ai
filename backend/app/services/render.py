@@ -24,12 +24,15 @@ from pathlib import Path
 
 import yaml
 
+from app.core.paths import find_repo_root
+
 logger = logging.getLogger(__name__)
 
 RENDER_PLAN_VERSION = 1
 # Repository root, so a relative `template_dir` resolves the same from the API process, a Celery
-# worker and a test run — all of which have different working directories.
-REPO_ROOT = Path(__file__).resolve().parents[3]
+# worker and a test run — all of which have different working directories. Resolved by searching
+# upwards: a fixed `parents[N]` is wrong in the image, where the source is at `/app/app/...`.
+REPO_ROOT = find_repo_root()
 TEMPLATE_DIR_DEFAULT = str(REPO_ROOT / "config" / "templates")
 
 

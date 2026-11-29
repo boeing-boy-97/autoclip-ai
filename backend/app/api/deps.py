@@ -27,6 +27,7 @@ from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session as DbSession
 
 from app.core.config import Settings, get_settings
+from app.core.paths import REPO_ROOT
 from app.core.ratelimit import FixedWindowLimiter
 from app.core.security import PasswordService, password_service
 from app.db.models import Session, User, Workspace
@@ -454,7 +455,10 @@ def validated_choice(value: str | None, allowed: frozenset[str], *, field: str) 
     return resolved
 
 
-_DEFAULT_TEMPLATE_DIR = Path(__file__).resolve().parents[4] / "config" / "templates"
+# Resolved by searching upwards rather than a fixed depth: in the image the source lives at
+# `/app/app/...`, where `parents[4]` does not exist and raised IndexError while this module was
+# being imported — so the API could not start at all.
+_DEFAULT_TEMPLATE_DIR = REPO_ROOT / "config" / "templates"
 
 
 def template_keys(settings: Settings) -> frozenset[str]:
@@ -467,7 +471,7 @@ def template_keys(settings: Settings) -> frozenset[str]:
     """
     directory = Path(settings.template_dir)
     if not directory.is_absolute():
-        candidate = Path(__file__).resolve().parents[3] / directory
+        candidate = REPO_ROOT / directory
         directory = candidate if candidate.is_dir() else directory
     try:
         return frozenset(p.stem for p in directory.glob("*.yaml"))

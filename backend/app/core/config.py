@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 from pydantic import AliasChoices, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.paths import find_repo_root
+
 Environment = Literal["development", "test", "production"]
 StorageBackend = Literal["local", "s3"]
 AIProvider = Literal["none", "openai", "anthropic", "google", "openai_compatible"]
@@ -350,8 +352,7 @@ class Settings(BaseSettings):
         path = Path(self.scoring_config_path)
         if path.is_absolute():
             return path
-        repo_root = Path(__file__).resolve().parents[3]
-        candidate = repo_root / path
+        candidate = find_repo_root() / path
         if candidate.exists():
             return candidate
         return Path.cwd() / path
