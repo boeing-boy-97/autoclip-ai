@@ -88,7 +88,7 @@ npm --prefix frontend audit
 
 Original stack: Python/FastAPI/Pydantic, synchronous SQLAlchemy with PostgreSQL-specific models and Alembic baseline SQL, Redis/Celery, FFmpeg/FFprobe, local/S3 storage, local Whisper or external ASR/AI integrations, Next.js 15.5/React 19/TypeScript, CSS design tokens, Docker Compose, GitHub Actions. Root Neon tooling is separate from the application's Python database access and was retained.
 
-Execution flow: browser → same-origin Next.js `/api/v1` rewrite → FastAPI dependencies (session, workspace membership/role, CSRF) → domain services → repositories/PostgreSQL. Uploads are spooled, validated and stored; analysis is dispatched through Celery; selected moments become clip rows; synchronous rendering creates immutable clip versions and storage assets. Jobs expose durable progress. Media delivery now authorizes access before returning local file ranges or redirecting to a signed S3 URL.
+Execution flow: browser → same-origin Next.js `/api/v1` route handler → FastAPI dependencies (session, workspace membership/role, CSRF) → domain services → repositories/PostgreSQL. Uploads are spooled, validated and stored; analysis is dispatched through Celery; selected moments become clip rows; synchronous rendering creates immutable clip versions and storage assets. Jobs expose durable progress. Media delivery now authorizes access before returning local file ranges or redirecting to a signed S3 URL.
 
 Modules:
 - `api/deps.py`, `services/auth.py`, `core/security.py`: opaque sessions, Argon2, roles, CSRF, credential encryption.
@@ -130,7 +130,7 @@ Inventory, configuration, key runtime/security paths, UI interactions and existi
 ### UI, configuration and maintenance
 
 18. Preserved the dark design system; improved secondary text contrast, narrow-screen navigation wrapping, flexible grid containment, keyboard focus visibility and reduced-motion support. Added main-navigation labeling/current-page semantics. These CSS changes were not browser/screenshot verified.
-19. Docker frontend now sets its API rewrite target at **build time**, defaulting to `http://api:8000`. Runtime-only environment values cannot change compiled Next rewrites.
+19. ~~Docker frontend sets its API target at build time; runtime values cannot change compiled Next rewrites.~~ **Fixed:** the proxy is a Route Handler that resolves `API_INTERNAL_URL` per request, so one artifact works across environments. A rewrite whose destination was baked at build time shipped `http://127.0.0.1:8000` on a host that built without the variable, which is what made the deployed site unable to reach its API.
 20. Explicit frontend tracing root removes monorepo lockfile inference and keeps standalone layout predictable.
 21. Replaced broken `next lint` script with ESLint configuration and zero-warning enforcement. Added Vitest/Testing Library tests and wired frontend lint/typecheck/test/build into CI.
 22. Added a compatible patched PostCSS override rather than a framework-major upgrade. Final `npm audit` reports zero vulnerabilities, including development dependencies. Dependency installation required npm 11 once to work around an npm 10 resolver crash; the generated lockfile was subsequently verified with ordinary `npm ci`.
@@ -262,4 +262,4 @@ API_INTERNAL_URL=http://your-internal-api:8000 npm --prefix frontend run build
 npm --prefix frontend start -- --hostname 0.0.0.0
 ```
 
-Use the existing backend Dockerfile/startup scripts with validated production environment values, TLS, secure cookies, private S3 and external PostgreSQL/Redis. Review `docs/DEPLOY.md` and the release gates above. Docker frontend API target is a build argument, not a runtime rewrite override.
+Use the existing backend Dockerfile/startup scripts with validated production environment values, TLS, secure cookies, private S3 and external PostgreSQL/Redis. Review `docs/DEPLOY.md` and the release gates above. The frontend's API target (`API_INTERNAL_URL`) is read per request by the proxy route and must be set on the deployed service.
