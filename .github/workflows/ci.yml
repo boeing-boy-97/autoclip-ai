@@ -302,10 +302,12 @@ jobs:
             set -e
             ffmpeg -version | head -1
             ffprobe -version | head -1
-            # These are the filters rendering and audio normalisation actually call.
+            # The filters rendering and audio normalisation actually invoke: `ass=` for burned-in
+            # captions, `loudnorm` for LUFS normalisation. Asserting on anything else would be
+            # checking a guess rather than the code.
             ffmpeg -hide_banner -filters 2>/dev/null | grep -q loudnorm
-            ffmpeg -hide_banner -filters 2>/dev/null | grep -q ass
-            ffmpeg -hide_banner -filters 2>/dev/null | grep -q freezedetect
+            ffmpeg -hide_banner -filters 2>/dev/null | grep -q " ass "
+            ffmpeg -hide_banner -filters 2>/dev/null | grep -q " scale "
             python -c "import fastapi, celery, boto3, psycopg, PIL; print(\"imports ok\")"
           '
 
@@ -313,15 +315,38 @@ jobs:
         # `dockerCommand` bypasses the image ENTRYPOINT and runs the script through the shell, so
         # the scripts must work with `python` on PATH — not just as the container CMD. This catches
         # the "No module named uvicorn" failure without needing a database.
+        #
+        # `app/main.py` builds the application at import time (`app = create_app()`), so importing
+        # it requires the required settings. They are supplied the way a deploy supplies them and
+        # are deliberately fake: nothing here connects anywhere, it only proves the image can
+        # construct the app from its own interpreter.
+        env:
+          SECRET_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          SECRET_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          PASSWORD_PEPPER: ci-only-pepper-value
+          DATABASE_URL: postgresql+psycopg://u:p@127.0.0.1:1/none
+          REDIS_URL: redis://127.0.0.1:1/0
+          ENVIRONMENT: production
+          SESSION_COOKIE_SECURE: "true"
+          STORAGE_BACKEND: s3
+          S3_BUCKET: ci
+          S3_ENDPOINT_URL: https://s3.example
+          S3_ACCESS_KEY_ID: ci
+          S3_SECRET_ACCESS_KEY: ci
+          TMP_ROOT: /tmp/autoclip
         run: |
-          docker run --rm --entrypoint sh autoclip-backend:ci -c '
-            set -e
-            test -x /app/scripts/start_api.sh
-            test -x /app/scripts/start_worker.sh
-            test -x /app/scripts/start_beat.sh
-            test -x /app/scripts/release.sh
-            command -v python
-            python -c "import uvicorn, celery, alembic; print(\"entrypoint deps ok\")"
-            # The config module must import with only the required settings present.
-            python -c "import sys; sys.path.insert(0, \"/app\"); import app.main; print(\"app imports ok\")"
-          '
+          docker run --rm -e SECRET_KEY -e SECRET_ENCRYPTION_KEY -e PASSWORD_PEPPER \
+            -e DATABASE_URL -e REDIS_URL -e ENVIRONMENT -e SESSION_COOKIE_SECURE \
+            -e STORAGE_BACKEND -e S3_BUCKET -e S3_ENDPOINT_URL \
+            -e S3_ACCESS_KEY_ID -e S3_SECRET_ACCESS_KEY -e TMP_ROOT \
+            --entrypoint sh autoclip-backend:ci -c '
+              set -e
+              test -x /app/scripts/start_api.sh
+              test -x /app/scripts/start_worker.sh
+              test -x /app/scripts/start_beat.sh
+              test -x /app/scripts/release.sh
+              command -v python
+              python -c "import uvicorn, celery, alembic; print(\"entrypoint deps ok\")"
+              cd /app
+              python -c "import app.main as m; assert m.app is not None; print(\"app constructed\")"
+            '
