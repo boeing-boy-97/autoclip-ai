@@ -251,6 +251,12 @@ single-machine deployment. When that fallback is unreachable the proxy answers
 `502 upstream_unreachable` naming `API_INTERNAL_URL`, rather than a generic failure. A `504
 upstream_timeout` means the API was reachable but slow; `API_PROXY_TIMEOUT_MS` controls the limit.
 
+The UI turns that 502 into an "outage" screen (`frontend/components/Outage.tsx`) that states the
+cause, quotes the error code, and explains that the web app and API are deployed separately. It
+does not show a sign-in form that cannot succeed, and it does not pretend the visitor is signed
+out — a 5xx is not a rejected password. The same panel is used by the root page, the shell and the
+login page, so all three agree about what is wrong.
+
 The session cookie stays first-party, so CORS is not part of the auth story. Add the frontend origin
 to `CORS_ALLOWED_ORIGINS` anyway (for direct API calls and the preflight requests the browser makes),
 and set `PUBLIC_WEB_URL` / `PUBLIC_API_URL` to the real domains.
