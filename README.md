@@ -120,13 +120,82 @@ Design details, including the state machine, data model invariants and failure-r
 ## Repository layout
 
 ```
-backend/    FastAPI, Celery workers, FFmpeg/transcription/analysis/clip pipeline
-frontend/   Next.js app: auth, dashboard, projects, jobs, clip preview/download
+backend/    FastAPI service + Celery workers (media/transcribe/analyze) + pipeline
+frontend/   Next.js 15 App Router app: auth, dashboard, projects, jobs, clips
 config/     scoring weights, analysis tuning, pricing, editing templates
 docs/       architecture, diagrams, OpenAPI contract, logging/testing/security/runbook
-ops/        verification and schema scripts, monitoring
+ops/        verification and schema scripts
+deploy/     PaaS blueprints (Render, Fly)
 storage/    local dev media root (not for production)
 ```
+
+Each half has its own README with the detail that does not belong here:
+
+| README | Covers |
+|---|---|
+| **[backend/README.md](backend/README.md)** | Processes and queues, every env var, the state machine, data model, migrations, the 44 API operations, auth, testing, known limitations |
+| **[frontend/README.md](frontend/README.md)** | The same-origin proxy and why it is not a rewrite, screens, CSRF-from-cookie, testing, accessibility |
+| **[docs/DEPLOY.md](docs/DEPLOY.md)** | Deployed topology, `API_INTERNAL_URL`, the Vercel body cap |
+
+---
+
+## Services
+
+Three processes, one codebase. The API accepts work; the workers do it. **Starting the API alone
+means jobs queue and never run** — this is the most common way a local setup looks broken when it is
+not.
+
+| Process | Command | Job |
+|---|---|---|
+| API | `uvicorn app.main:app` | HTTP, auth, orchestration, signed media URLs |
+| Worker | `celery -A app.worker.celery_app worker -Q media,transcribe,analyze` | The pipeline |
+| Beat | `celery -A app.worker.celery_app beat` | Re-queues jobs stuck past `JOB_STUCK_AFTER_SECONDS` |
+
+Queues are split by cost so a long transcription cannot starve a cheap media job:
+`media` (FFmpeg and bookkeeping), `transcribe` (ASR, the only queue with a resident model) and
+`analyze` (routes declared for visual/semantic analysis, **but nothing enqueues to it yet** — only
+transcription and render are dispatched). There are two task names: `analysis.run` and
+`analysis.sweep_stuck`.
+
+## API at a glance
+
+44 operations over 40 paths, OpenAPI 3.1. Served at `/docs` and `/openapi.json` when
+`DOCS_ENABLED=true`; the committed contract [`docs/openapi-implemented.json`](docs/openapi-implemented.json)
+is what CI validates, so it cannot drift from the code.
+
+```
+GET    /api/v1/health · /health/livez · /health/readyz · /templates
+POST   /api/v1/auth/register · /login · /logout · /auth0/exchange
+GET    /api/v1/auth/me · /auth0/config
+GET    /api/v1/workspaces · /{ws}/dashboard
+*      /api/v1/workspaces/{ws}/projects[/{id}]        list, create, read, update, delete
+POST   /api/v1/workspaces/{ws}/projects/{id}/analyze · /generate-clips
+GET    /api/v1/workspaces/{ws}/projects/{id}/stages · /transcript · /moments · /clips · /analysis
+GET    /api/v1/workspaces/{ws}/projects/{id}/sources[/{sid}]      (upload is POST)
+GET    /api/v1/workspaces/{ws}/jobs[/{id}]           POST …/cancel · …/retry
+GET    /api/v1/workspaces/{ws}/clips/{id}[/captions|/media|/download|/render-plan|/versions]
+POST   /api/v1/workspaces/{ws}/clips/{id}/render · /reject · /versions/{v}/restore
+*      /api/v1/admin/stats · /admin/users[/{id}] · POST /admin/users/{id}/status
+```
+
+Errors are RFC 9457 `application/problem+json` with a stable `code` and a `trace_id` to quote in a
+bug report. Branch on `code`, never on prose.
+
+Authentication is opaque server-side sessions (the cookie holds an id, never a token) with CSRF
+enforced on every mutation, plus optional Auth0 via Authorization Code Flow + PKCE. Details, and the
+rule that owner checks live in the service layer rather than in handlers, are in
+[backend/README.md](backend/README.md#authentication).
+
+## Web app
+
+Next.js 15 App Router, React 19, TypeScript strict, no UI framework. The browser calls same-origin
+`/api/v1/*` only; a Route Handler forwards to `API_INTERNAL_URL` so the session cookie is first-party
+and there is no CORS surface. That handler — not a `rewrites()` entry — is deliberate, and
+[frontend/README.md](frontend/README.md) explains what breaks if it is changed back.
+
+Screens: `/` landing · `/login` · `/register` · `/callback` · `/dashboard` · `/projects` ·
+`/projects/[id]` · `/jobs` · `/clips/[id]`. When the API is unreachable the app says so and quotes the
+error code instead of hanging or blaming the visitor's password.
 
 ## Requirements
 
@@ -140,7 +209,8 @@ storage for production.
 |---|---|
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, data model, pipeline, queues, security |
 | [diagrams](docs/diagrams/README.md) | Container view, state machine, render/QA loop, publish sequence |
-| [openapi.json](docs/openapi.json) | 62-operation API contract (OpenAPI 3.1, validated) |
+| [openapi-implemented.json](docs/openapi-implemented.json) | 44-operation API contract (OpenAPI 3.1, validated in CI) |
+| [backend/README.md](backend/README.md) · [frontend/README.md](frontend/README.md) | Service-level references |
 | [TESTING.md](docs/TESTING.md) | Test layers, fixtures, coverage gates |
 | [SECURITY.md](docs/SECURITY.md) | AuthN/Z, uploads, SSRF, secrets, compliance |
 | [LOGGING.md](docs/LOGGING.md) | Log schema, redaction, metrics |
@@ -149,37 +219,24 @@ storage for production.
 | [docs/DEPLOY.md](docs/DEPLOY.md) | Deploying to a PaaS (Render / Railway / Fly / Heroku) with workers |
 | [CODE_REVIEW.md](CODE_REVIEW.md) | Known gaps, ranked by priority |
 
-## License
-
-Proprietary. All rights reserved.
-
 ## Frontend development and quality checks
 
 Use Node 22.12+ (or Node 20.19+). From the repository root:
 
 ```bash
 npm ci --prefix frontend
-npm --prefix frontend run dev -- --hostname 0.0.0.0
-npm --prefix frontend run lint
-npm --prefix frontend run typecheck
-npm --prefix frontend test
-npm --prefix frontend run build
-npm --prefix frontend start -- --hostname 0.0.0.0
+API_INTERNAL_URL=http://127.0.0.1:8000 npm --prefix frontend run dev -- --hostname 0.0.0.0
+npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test
 ```
 
-The browser uses same-origin `/api/v1` requests, proxied to the API by a Route Handler
-(`frontend/app/api/v1/[...path]/route.ts`) that reads `API_INTERNAL_URL` **at request time**. Set it
-on the running frontend service — no rebuild is needed to change it — when the backend is not at
-`http://127.0.0.1:8000`:
+`API_INTERNAL_URL` is read per request by the proxy and needs no rebuild to change. Full detail —
+the proxy contract, CSRF-from-cookie, screens and tests — is in [frontend/README.md](frontend/README.md).
 
-| Where | Value |
-|---|---|
-| local dev | `http://localhost:8000` |
-| docker compose | `http://api:8000` |
-| Vercel (frontend) + Render (API) | the API's public URL, e.g. `https://autoclip-api.onrender.com` |
-
-If the target is unreachable the proxy answers `502 upstream_unreachable` and names the variable;
-`504 upstream_timeout` means it was reachable but slow. See `docs/DEPLOY.md` §7.
+Backend commands and the full configuration reference are in [backend/README.md](backend/README.md).
 
 See [the engineering audit](docs/ENGINEERING_AUDIT.md) for implemented repairs, actual test
 results, and outstanding production gates. The older status/review documents are historical.
+
+## License
+
+Proprietary. All rights reserved.
