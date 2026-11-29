@@ -38,4 +38,45 @@ describe("API contract", () => {
     })));
     await expect(api("/api/v1/auth/me")).rejects.toMatchObject({ status: 502, detail: "Bad Gateway" });
   });
+
+  it("recovers from a stale CSRF token by refreshing and retrying once", async () => {
+    // The page reloaded and the readable cookie was dropped; the session is still valid.
+    document.cookie = "ac_csrf=stale; path=/";
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: "forbidden", detail: "CSRF token invalid or missing",
+      }), { status: 403 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 })) // /auth/me rotates the cookie
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    const result = await api<{ ok: boolean }>("/api/v1/workspaces/w/projects/p/analyze", {
+      method: "POST",
+      body: {},
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher.mock.calls[1][0]).toBe("/api/v1/auth/me");
+  });
+
+  it("does not loop when the retry is also forbidden", async () => {
+    document.cookie = "ac_csrf=stale; path=/";
+    const forbidden = () =>
+      new Response(JSON.stringify({ code: "forbidden", detail: "CSRF token invalid or missing" }), {
+        status: 403,
+      });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(forbidden())
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(forbidden());
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(
+      api("/api/v1/workspaces/w/projects/p/analyze", { method: "POST", body: {} }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(fetcher).toHaveBeenCalledTimes(3); // original + refresh + one retry, then stop
+  });
 });

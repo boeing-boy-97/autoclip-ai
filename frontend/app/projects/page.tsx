@@ -4,21 +4,17 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "@/lib/api";
-import { duration, relative } from "@/lib/format";
+import { duration, relativePast } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import type { Page, Project } from "@/lib/types";
 import { Banner, Empty, SkeletonRows, StateBadge } from "@/components/ui";
 
-const TEMPLATES = [
-  "podcast",
-  "business",
-  "comedy",
-  "educational",
-  "interview",
-  "motivational",
-  "news",
-  "tutorial",
-];
+type TemplateOption = {
+  key: string;
+  label: string;
+  description: string | null;
+  max_words_per_cue: number;
+};
 
 export default function ProjectsPage() {
   const { workspace } = useSession();
@@ -27,6 +23,14 @@ export default function ProjectsPage() {
   const [creating, setCreating] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [templates, setTemplates] = useState<TemplateOption[]>([]);
+
+  useEffect(() => {
+    // The catalogue comes from the API so the picker can never offer a style the server rejects.
+    void api<TemplateOption[]>("/api/v1/templates")
+      .then(setTemplates)
+      .catch(() => setTemplates([]));
+  }, []);
 
   const load = useCallback(async (workspaceId: string, cursor?: string) => {
     setLoadingMore(true);
@@ -70,9 +74,9 @@ export default function ProjectsPage() {
       {creating && (
         <CreateProject
           workspaceId={workspace.id}
+          templates={templates}
           onCreated={(project) => {
-            setCreating(false);
-            void load(workspace.id);
+            // Navigate to the new project; reloading this list first would be discarded work.
             window.location.href = `/projects/${project.id}`;
           }}
         />
@@ -100,7 +104,7 @@ export default function ProjectsPage() {
                       ? `${project.source.original_filename} · ${duration(project.source.duration_ms)} · ${project.source.width}×${project.source.height}`
                       : "no source uploaded"}
                     {" · "}
-                    {project.clips_requested} clips · {relative(project.created_at)}
+                    {project.clips_requested} clips · {relativePast(project.created_at)}
                   </div>
                 </div>
                 {project.progress != null && project.progress < 100 && (
@@ -122,14 +126,16 @@ export default function ProjectsPage() {
 
 function CreateProject({
   workspaceId,
+  templates,
   onCreated,
 }: {
   workspaceId: string;
+  templates: TemplateOption[];
   onCreated: (project: Project) => void;
 }) {
   const [name, setName] = useState("");
   const [clips, setClips] = useState(3);
-  const [template, setTemplate] = useState("podcast");
+  const [template, setTemplate] = useState(templates[0]?.key ?? "podcast");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -194,13 +200,20 @@ function CreateProject({
             className="select"
             value={template}
             onChange={(e) => setTemplate(e.target.value)}
+            disabled={templates.length === 0}
           >
-            {TEMPLATES.map((t) => (
-              <option key={t} value={t}>
-                {t}
+            {(templates.length ? templates : [{ key: template, label: template }]).map((t) => (
+              <option key={t.key} value={t.key}>
+                {t.label}
               </option>
             ))}
           </select>
+          {(() => {
+            const chosen = templates.find((t) => t.key === template);
+            return chosen?.description ? (
+              <span className="hint">{chosen.description}</span>
+            ) : null;
+          })()}
         </div>
       </div>
 

@@ -18,12 +18,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 
 from app.api.deps import (
+    JOB_STAGES,
+    JOB_STATUSES,
     ApiError,
     AuthDep,
     DbDep,
     Role,
     WorkspaceContext,
     require_csrf,
+    validated_choice,
     workspace_access,
 )
 from app.api.schemas import JobOut, JobPage
@@ -74,8 +77,8 @@ def list_jobs(
     """Newest-first background jobs, filterable by status, stage and project."""
     page = JobRepository(db).list_cursor(
         workspace_id=workspace_id,
-        status=status_filter,
-        stage=stage,
+        status=validated_choice(status_filter, JOB_STATUSES, field="status"),
+        stage=validated_choice(stage, JOB_STAGES, field="stage"),
         project_id=project_id,
         limit=limit,
         cursor=cursor,
@@ -163,7 +166,6 @@ def retry_job(
     # `force=True` is the point of a retry: redo the work rather than reusing a prior result.
     # Without it the task reuses the existing transcript, returns immediately, and the retry
     # looks like it did nothing.
-    project_id = job.project_id
     assert project_id is not None  # a retryable analysis job always belongs to a project
     try:
         dispatch_analysis(

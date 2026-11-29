@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 from tests.integration.conftest import Actor
 
@@ -259,6 +260,52 @@ class TestScoring:
         assert any(m["suppressed_reason"] for m in page["items"]) or page["total"] == 1, (
             "overlapping candidates must record why they lost"
         )
+
+    def test_ranking_holds_across_pages(self, alice: Actor, ready_project):
+        """Ordering must be global, not "sorted within each page".
+
+        The endpoint fetched candidates by `start_ms`, sliced that, and only then sorted the page
+        by score. A high-scoring moment whose window came late in the video therefore appeared on
+        a later page, so a client paging in rank order never saw the best clip first.
+        """
+        analyse(alice, ready_project["id"])
+        url = f"/api/v1/workspaces/{alice.workspace_id}/projects/{ready_project['id']}/moments"
+        everything = alice.client.get(url, params={"limit": 100}).json()
+        if everything["total"] < 3:
+            pytest.skip("needs at least three candidates to page")
+
+        seen: list[float] = []
+        offset = 0
+        while True:
+            page = alice.client.get(url, params={"limit": 2, "offset": offset}).json()
+            seen.extend(m["score"]["overall"] for m in page["items"])
+            offset += len(page["items"])
+            if not page["next_cursor"]:
+                break
+        assert seen == sorted(seen, reverse=True), (
+            f"rank order must be stable across pages, got {seen}"
+        )
+        assert len(seen) == everything["total"], "paging must visit every candidate once"
+
+    def test_unscored_candidate_is_listed_last(self, alice: Actor, ready_project, db_engine):
+        """A candidate with no score row must still appear — at the bottom, not disappear."""
+        analyse(alice, ready_project["id"])
+        pid = ready_project["id"]
+        with db_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO candidate_moments "
+                    "(project_id, start_ms, end_ms, required_duration_ms, category, hook_text) "
+                    "VALUES (:pid, 999000, 1010000, 11000, 'other', 'unscored')"
+                ),
+                {"pid": pid},
+            )
+        page = alice.client.get(
+            f"/api/v1/workspaces/{alice.workspace_id}/projects/{pid}/moments",
+            params={"limit": 100},
+        ).json()
+        assert page["items"][-1]["hook_text"] == "unscored"
+        assert page["items"][-1]["score"] is None
 
     def test_selection_respects_clips_requested(self, alice: Actor, ready_project):
         analyse(alice, ready_project["id"])

@@ -20,13 +20,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.deps import (
+    PROJECT_STATUSES,
     ApiError,
     AuthContext,
     CSRFDep,
     DbDep,
     Role,
+    SettingsDep,
     WorkspaceContext,
     current_auth,
+    template_keys,
+    validated_choice,
     workspace_access,
 )
 from app.api.schemas import (
@@ -68,6 +72,21 @@ WorkspaceEditor = Annotated[WorkspaceContext, Depends(_ws_dep("editor"))]
 WorkspaceAdmin = Annotated[WorkspaceContext, Depends(_ws_dep("admin"))]
 
 
+def _require_known_template(template_key: str, settings: object) -> None:
+    """Reject a template key that has no file on disk.
+
+    Renders fall back to a default when a template is missing, so an unknown key produced a
+    project that looked configured but could never apply the caption style the user chose.
+    """
+    known = template_keys(settings)  # type: ignore[arg-type]
+    if known and template_key not in known:
+        raise ApiError(
+            "invalid_template",
+            f"unknown template '{template_key}'; available: {', '.join(sorted(known))}",
+            status_code=422,
+        )
+
+
 def _translate(exc: Exception) -> ApiError:
     if isinstance(exc, NotFoundError):
         return ApiError(f"{exc.resource}_not_found", str(exc), status_code=404)
@@ -87,9 +106,11 @@ def create_project(
     payload: ProjectCreate,
     ctx: WorkspaceEditor,
     db: DbDep,
+    settings: SettingsDep,
     _csrf: CSRFDep,
 ) -> ProjectOut:
     """Create a project in CREATED state. The stage journal records the first transition."""
+    _require_known_template(payload.template_key, settings)
     repo = ProjectRepository(db)
     project = repo.create(
         workspace_id=ctx.workspace.id,
@@ -123,7 +144,11 @@ def list_projects(
     repo = ProjectRepository(db)
     try:
         page = repo.list(
-            workspace_id=ctx.workspace.id, status=status_filter, query=q, limit=limit, cursor=cursor
+            workspace_id=ctx.workspace.id,
+            status=validated_choice(status_filter, PROJECT_STATUSES, field="status"),
+            query=q,
+            limit=limit,
+            cursor=cursor,
         )
     except ConflictError as exc:
         raise _translate(exc) from exc
@@ -154,9 +179,12 @@ def update_project(
     payload: ProjectUpdate,
     ctx: WorkspaceEditor,
     db: DbDep,
+    settings: SettingsDep,
     _csrf: CSRFDep,
 ) -> ProjectOut:
     """Changing settings never mutates the source file or any existing clip version."""
+    if payload.template_key is not None:
+        _require_known_template(payload.template_key, settings)
     repo = ProjectRepository(db)
     try:
         guard_project(db, ctx.workspace.id, project_id)

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from tests.integration.conftest import Actor
 
 SESSION_COOKIE = "ac_session"
+CSRF_COOKIE = "ac_csrf"
 
 
 class TestRegistration:
@@ -148,6 +149,44 @@ class TestSessionLifecycle:
     def test_invalid_token_rejected(self, client: TestClient):
         resp = client.get("/api/v1/auth/me", headers={"Authorization": "Bearer nonsense"})
         assert resp.status_code == 401
+
+    def test_me_reissues_a_missing_csrf_cookie(self, alice: Actor):
+        """A reloaded page whose CSRF cookie was dropped must still be usable.
+
+        The server stores only a digest of the CSRF token, so `/auth/me` cannot return the token
+        the page once had. It used to re-issue *nothing* when the cookie was absent, which left
+        every mutating call returning 403 until the user signed out — a dead end with no hint of
+        the cause. The correct recovery is to rotate to a fresh token bound to the same session.
+        """
+        alice.client.cookies.delete(CSRF_COOKIE)
+        resp = alice.client.get("/api/v1/auth/me")
+        assert resp.status_code == 200
+        token = resp.cookies.get(CSRF_COOKIE)
+        assert token, "a session without a CSRF cookie must be given a new one"
+
+        # The rotated token is usable straight away…
+        created = alice.client.post(
+            f"/api/v1/workspaces/{alice.workspace_id}/projects",
+            json={"name": "After Reload"},
+            headers={"X-CSRF-Token": token},
+        )
+        assert created.status_code == 201, created.text
+
+        # …and the stale one is not.
+        alice.client.cookies.delete(CSRF_COOKIE)
+        stale = alice.client.post(
+            f"/api/v1/workspaces/{alice.workspace_id}/projects",
+            json={"name": "With Stale Token"},
+            headers={"X-CSRF-Token": "not-the-issued-token"},
+        )
+        assert stale.status_code == 403
+
+    def test_me_keeps_the_existing_csrf_cookie_on_the_happy_path(self, alice: Actor):
+        """Routine reloads must not rotate: an open tab's token would start failing."""
+        before = alice.client.cookies.get(CSRF_COOKIE)
+        resp = alice.client.get("/api/v1/auth/me")
+        assert resp.status_code == 200
+        assert resp.cookies.get(CSRF_COOKIE) == before
 
     def test_password_hash_is_never_serialised(self, alice: Actor):
         body = alice.client.get("/api/v1/auth/me").text

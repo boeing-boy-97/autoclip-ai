@@ -195,7 +195,17 @@ def get_me(
     memberships = workspace_memberships(
         WorkspaceRepository(auth.db).list_for_user(user_id=auth_ctx.user.id)
     )
-    existing = request.cookies.get(CSRF_COOKIE)
-    if existing and settings.csrf_enabled:
-        _set_csrf_cookie(response, settings, existing)
+    if settings.csrf_enabled:
+        existing = request.cookies.get(CSRF_COOKIE)
+        if existing and auth.verify_csrf(auth_ctx.session_row, existing):
+            # Normal path: keep the token the page already holds, just extend its lifetime.
+            _set_csrf_cookie(response, settings, existing)
+        else:
+            # The cookie is missing or does not match this session (a reload after storage was
+            # cleared, a cookie dropped by a proxy, or a session restored from another tab).
+            # Re-issuing nothing left the UI in a state where every mutating call returned 403
+            # until the user signed out — an unrecoverable loop with no hint of the cause.
+            token = auth.rotate_csrf(auth_ctx.session_row)
+            _set_csrf_cookie(response, settings, token)
+            auth.db.commit()
     return UserOut.from_model(auth_ctx.user, memberships)

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "@/lib/api";
-import { relative } from "@/lib/format";
+import { relativePast } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import type { Dashboard } from "@/lib/types";
 import { Banner, Empty, SkeletonRows, StateBadge } from "@/components/ui";
@@ -108,7 +108,7 @@ export default function DashboardPage() {
                       </div>
                       <div className="faint">
                         {project.source?.original_filename ?? "no source"} ·{" "}
-                        {project.clips_requested} clips · updated {relative(project.updated_at)}
+                        {project.clips_requested} clips · updated {relativePast(project.updated_at)}
                       </div>
                     </div>
                     {project.progress != null && project.progress < 100 && (

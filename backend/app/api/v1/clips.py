@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 
 from app.api.deps import (
+    CLIP_STATES,
     ApiError,
     AuthDep,
     DbDep,
@@ -22,6 +23,7 @@ from app.api.deps import (
     UserRateLimit,
     WorkspaceContext,
     require_csrf,
+    validated_choice,
     workspace_access,
 )
 from app.api.schemas import (
@@ -154,7 +156,7 @@ def list_project_clips(
     page = ClipRepository(db).list_for_project(
         workspace_id=workspace_id,
         project_id=project_id,
-        state=state,
+        state=validated_choice(state, CLIP_STATES, field="state"),
         publishable=publishable,
         limit=limit,
         cursor=cursor,
@@ -479,7 +481,7 @@ def clip_media(
     filename = f"clip-{clip_id}-v{version.version_no}.mp4"
     headers = {"Cache-Control": "private, no-store"}
     if isinstance(storage, LocalStorage):
-        path = storage._path(asset.storage_key)
+        path = storage.local_path(asset.storage_key)
         if not path.is_file():
             raise ApiError("media_not_found", "the rendered file is missing", status_code=404)
         return FileResponse(

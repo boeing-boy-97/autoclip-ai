@@ -414,6 +414,17 @@ class MomentOut(BaseModel):
         )
 
 
+class TemplateOut(BaseModel):
+    """One editing template the product can render with."""
+
+    key: str
+    label: str
+    description: str | None = None
+    width: int
+    height: int
+    max_words_per_cue: int
+
+
 class MomentPage(BaseModel):
     items: list[MomentOut]
     next_cursor: str | None = None

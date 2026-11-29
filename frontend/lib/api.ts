@@ -49,6 +49,8 @@ type RequestOptions = {
   /** When set, the body is sent as multipart/form-data (file uploads). */
   form?: FormData;
   signal?: AbortSignal;
+  /** Set to false for the recovery call itself, which must not recurse. */
+  retryOnCsrfFailure?: boolean;
 };
 
 async function readError(response: Response): Promise<ApiError> {
@@ -76,28 +78,76 @@ async function readError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, detail, fields);
 }
 
-export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, form, signal } = options;
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (method !== "GET") {
-    const token = getCsrfToken();
-    if (token) headers["X-CSRF-Token"] = token;
-  }
-  let payload: BodyInit | undefined;
-  if (form) {
-    payload = form;
-  } else if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    payload = JSON.stringify(body);
-  }
+/** Ask `/auth/me` to re-issue the readable CSRF cookie.
+ *
+ *  The server stores only a digest of the token, so it cannot return the one a page had. When the
+ *  cookie is missing or stale the server rotates to a fresh token bound to the same session and
+ *  publishes it as `ac_csrf`; reading that cookie is all this needs to do. Concurrent 403s share a
+ *  single in-flight refresh so a burst of requests does not rotate the token repeatedly.
+ */
+let csrfRefresh: Promise<void> | null = null;
 
-  const response = await fetch(path, {
-    method,
-    headers,
-    body: payload,
-    credentials: "same-origin",
-    signal,
+async function refreshCsrf(): Promise<void> {
+  if (csrfRefresh) return csrfRefresh;
+  csrfRefresh = (async () => {
+    const response = await fetch("/api/v1/auth/me", {
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw await readError(response);
+    }
+    setCsrfToken(null); // force the next read to come from the fresh cookie
+  })().finally(() => {
+    csrfRefresh = null;
   });
+  return csrfRefresh;
+}
+
+export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = "GET", body, form, signal, retryOnCsrfFailure = true } = options;
+  const send = async (): Promise<Response> => {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (method !== "GET") {
+      const token = getCsrfToken();
+      if (token) headers["X-CSRF-Token"] = token;
+    }
+    let payload: BodyInit | undefined;
+    if (form) {
+      payload = form;
+    } else if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
+    return fetch(path, {
+      method,
+      headers,
+      body: payload,
+      credentials: "same-origin",
+      signal,
+    });
+  };
+
+  let response = await send();
+
+  // A 403 on a mutating call is, in practice, a stale or missing CSRF token rather than a real
+  // authorisation problem — the session itself was accepted. Refresh the token once and retry.
+  // This is what makes a reloaded tab (or a browser that dropped the cookie) usable again instead
+  // of leaving every action failing with a bare "forbidden".
+  if (
+    response.status === 403 &&
+    method !== "GET" &&
+    retryOnCsrfFailure &&
+    !path.startsWith("/api/v1/auth/")
+  ) {
+    try {
+      await refreshCsrf();
+    } catch {
+      /* fall through and report the original 403 */
+    }
+    response = await send();
+  }
 
   if (!response.ok) throw await readError(response);
   if (response.status === 204) return undefined as T;
