@@ -22,8 +22,21 @@ fail() {
     exit 1
 }
 
-# Everything the deploy is expected to provide, so that importing the application works. The
-# application validates its settings at import time; a real start has these already.
+# Run a Python snippet held in a file. On failure, the tail of the traceback becomes an
+# annotation, so the cause is readable without the job log.
+run_python() {
+    _file=$1
+    if _out=$("$PYTHON_BIN" "$_file" 2>&1); then
+        printf '%s\n' "$_out"
+        return 0
+    fi
+    _one_line=$(printf '%s' "$_out" | tail -25 | tr '\n' ' ')
+    printf '::error::%s failed: %s\n' "$(basename "$_file")" "$_one_line" >&2
+    return 1
+}
+
+# Everything a deploy is expected to provide, so importing the application works. The application
+# validates its settings at import time; a real start already has these.
 export ENVIRONMENT="${ENVIRONMENT:-production}"
 export SESSION_COOKIE_SECURE="${SESSION_COOKIE_SECURE:-true}"
 export STORAGE_BACKEND="${STORAGE_BACKEND:-s3}"
@@ -56,8 +69,24 @@ if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
 fi
 printf '  %s -> %s\n' "$PYTHON_BIN" "$(command -v "$PYTHON_BIN")"
 
+say "the source tree is where the app expects it"
+# A missing `config/` makes the scoring path fall back to the working directory, so this would
+# otherwise surface much later as a confusing runtime error.
+for path in /app/app/main.py /app/config/scoring.yaml /app/scripts/release.sh; do
+    if [ ! -e "$path" ]; then
+        fail "$path is missing from the image; check the COPY lines in backend/Dockerfile"
+    fi
+    printf '  ok  %s\n' "$path"
+done
+# The app runs as an unprivileged user; scratch space must be writable by it.
+if ! touch /tmp/autoclip/.ci-write-probe 2>/dev/null; then
+    fail "TMP_ROOT /tmp/autoclip is not writable by $(id -un); uploads and renders would fail"
+fi
+rm -f /tmp/autoclip/.ci-write-probe
+printf '  ok  TMP_ROOT writable as %s\n' "$(id -un)"
+
 say "runtime dependencies import"
-"$PYTHON_BIN" - <<'PY' || fail "a runtime dependency failed to import (see the traceback above)"
+cat > /tmp/_deps.py <<'PY'
 import importlib
 import sys
 
@@ -72,6 +101,7 @@ if missing:
     raise SystemExit(1)
 print("  ok  all runtime dependencies import")
 PY
+run_python /tmp/_deps.py || exit 1
 
 say "FFmpeg and its filters"
 command -v ffmpeg >/dev/null 2>&1 || fail "ffmpeg is not installed; uploads, analysis and rendering fail"
@@ -89,10 +119,16 @@ done
 say "the application constructs"
 # `app/main.py` calls `create_app()` at module scope, so this is exactly what a real start does
 # before it binds a port. Settings come from the environment above, never from a file.
-cd /app
-"$PYTHON_BIN" - <<'PY' || fail "the application failed to construct (see the traceback above)"
+cat > /tmp/_construct.py <<'PY'
+import os
 import sys
 
+print("   python", sys.version.split()[0])
+print("   cwd   ", os.getcwd())
+# Running a script puts the SCRIPT's directory on sys.path, not the working directory — so
+# `import app` from /tmp would fail even with cwd=/app. The real entrypoint runs uvicorn with
+# /app already importable, so make that explicit rather than depending on cwd.
+sys.path.insert(0, "/app")
 import app.main as module
 
 assert module.app is not None, "create_app() returned None"
@@ -100,5 +136,7 @@ routes = [r for r in module.app.routes if getattr(r, "path", "").startswith("/ap
 assert routes, "no /api/ routes registered"
 print(f"  ok  app constructed with {len(routes)} /api/ routes")
 PY
+cd /app
+run_python /tmp/_construct.py || exit 1
 
 printf '\nAll image checks passed.\n'
