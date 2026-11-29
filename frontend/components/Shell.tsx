@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { Outage, outageFrom } from "@/components/Outage";
+import { relativePast } from "@/lib/format";
 import { useSession } from "@/lib/session";
 
 const NAV = [
@@ -64,7 +66,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
     workspaces,
     logout,
     selectWorkspace,
+    lastOkAt,
   } = useSession();
+  const [retrying, setRetrying] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const pathname = usePathname();
@@ -89,10 +93,25 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }
 
   if (status === "error") {
-    return <div className="centre-screen"><div className="card stack" role="alert">
-      <p>{sessionError}</p>
-      <button className="btn" onClick={() => void refresh()}>Retry connection</button>
-    </div></div>;
+    return (
+      <div className="centre-screen">
+        <Outage
+          info={{
+            ...outageFrom(sessionError),
+            lastOkAgo: lastOkAt ? relativePast(new Date(lastOkAt).toISOString()) : null,
+          }}
+          retrying={retrying}
+          onRetry={async () => {
+            setRetrying(true);
+            try {
+              await refresh();
+            } finally {
+              setRetrying(false);
+            }
+          }}
+        />
+      </div>
+    );
   }
 
   if (status === "anonymous") {

@@ -17,9 +17,25 @@ import { type Auth0Config, buildLogoutUrl } from "./auth0";
 import { readPreference, writePreference } from "./preference";
 import type { Session, WorkspaceSummary } from "./types";
 
+/**
+ * Why the session could not be established.
+ *
+ * Kept as its parts rather than a finished sentence: the screen that renders it needs the machine
+ * code to tell "the API is down" from "the API answered badly", and needs the original detail to
+ * quote it. Flattening to a string here is what forced every failure into one message.
+ */
+export type SessionFailure = {
+  /** The API's machine-readable code, e.g. `upstream_unreachable` or `http_502`. */
+  code: string | null;
+  /** The API's own explanation, unedited. */
+  detail: string | null;
+  /** HTTP status when there was a response at all; null when the browser got nothing back. */
+  status: number | null;
+};
+
 type SessionState = {
   status: "loading" | "anonymous" | "authenticated" | "error";
-  error: string | null;
+  error: SessionFailure | null;
   user: Session["user"] | null;
   workspace: WorkspaceSummary | null;
   workspaces: WorkspaceSummary[];
@@ -37,6 +53,14 @@ type SessionState = {
   logoutLocal: () => Promise<void>;
   /** Public provider settings. Null until loaded, and null when the provider is unavailable. */
   auth0: Auth0Config | null;
+  /**
+   * True when the provider settings could not be fetched, as opposed to the provider being turned
+   * off. The two states look identical in `auth0` and only one of them is worth telling a user
+   * about: "single sign-on is broken" is actionable, "single sign-on is not configured" is not.
+   */
+  auth0Error: boolean;
+  /** Epoch ms of the last successful `/auth/me`, or null if it has never succeeded this tab. */
+  lastOkAt: number | null;
   selectWorkspace: (workspaceId: string) => void;
   refresh: () => Promise<void>;
 };
@@ -47,13 +71,15 @@ const WORKSPACE_KEY = "autoclip.workspace";
 export function SessionProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [status, setStatus] = useState<SessionState["status"]>("loading");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<SessionFailure | null>(null);
   const revision = useRef(0);
   const [user, setUser] = useState<Session["user"] | null>(null);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   // Public provider settings, fetched once. Held in state rather than imported so a single build
   // can be pointed at a different tenant by configuration alone.
   const [auth0, setAuth0] = useState<Auth0Config | null>(null);
+  const [auth0Error, setAuth0Error] = useState(false);
+  const [lastOkAt, setLastOkAt] = useState<number | null>(null);
 
   const workspaces = useMemo(() => user?.workspaces ?? [], [user]);
   const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0] ?? null;
@@ -68,6 +94,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (requestRevision !== revision.current) return;
       setUser(user);
       setStatus("authenticated");
+      setLastOkAt(Date.now());
       const remembered = readPreference(WORKSPACE_KEY);
       const valid = user.workspaces.some((w) => w.id === remembered);
       setWorkspaceId(valid ? remembered : (user.workspaces[0]?.id ?? null));
@@ -78,20 +105,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setUser(null);
         setStatus("anonymous");
       } else if (error instanceof ApiError) {
-        // The API answered, but not usefully. Say what it said: "could not verify your session"
-        // is true of a 502 from the proxy, a 503 from a missing database and a 500 from a bug
-        // alike, and tells whoever is looking at it nothing they can act on.
-        setError(
-          error.status >= 500
-            ? `The server could not complete the request (${error.code}). ${error.detail}`
-            : error.detail,
-        );
+        // The API answered, but not usefully. Keep the code and detail: "could not verify your
+        // session" is true of a 502 from the proxy, a 503 from a missing database and a 500 from
+        // a bug alike, and tells whoever is looking at it nothing they can act on.
+        setError({ code: error.code, detail: error.detail, status: error.status });
         setStatus("error");
       } else {
         // No response at all: the browser could not reach the app's own API route.
-        setError(
-          "The app could not reach its server. Check your connection and try again.",
-        );
+        setError({
+          code: "network_error",
+          detail: "The browser could not reach the app's own server.",
+          status: null,
+        });
         setStatus("error");
       }
     }
@@ -107,10 +132,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // degraded state, not a fatal one.
     api<Auth0Config>("/api/v1/auth/auth0/config")
       .then((config) => {
-        if (!cancelled) setAuth0(config);
+        if (cancelled) return;
+        setAuth0(config);
+        setAuth0Error(false);
       })
       .catch(() => {
-        if (!cancelled) setAuth0(null);
+        if (cancelled) return;
+        setAuth0(null);
+        setAuth0Error(true);
       });
     return () => {
       cancelled = true;
@@ -127,6 +156,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setCsrfToken(session.csrf_token);
       setUser(session.user);
       setStatus("authenticated");
+      setLastOkAt(Date.now());
       setWorkspaceId(session.user.workspaces[0]?.id ?? null);
       router.push("/dashboard");
     },
@@ -148,6 +178,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setCsrfToken(session.csrf_token);
       setUser(session.user);
       setStatus("authenticated");
+      setLastOkAt(Date.now());
       setWorkspaceId(session.user.workspaces[0]?.id ?? null);
       router.push("/dashboard");
     },
@@ -220,6 +251,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       logoutLocal,
       completeAuth0Login,
       auth0,
+      auth0Error,
+      lastOkAt,
       selectWorkspace,
       refresh,
     }),
@@ -237,6 +270,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       selectWorkspace,
       refresh,
       auth0,
+      auth0Error,
+      lastOkAt,
     ],
   );
 

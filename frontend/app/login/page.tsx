@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { Outage, outageFrom } from "@/components/Outage";
 import { ApiError } from "@/lib/api";
 import { beginLogin } from "@/lib/auth0";
 import { useSession } from "@/lib/session";
 
 export default function LoginPage() {
-  const { login, status, auth0 } = useSession();
+  const { login, status, auth0, error: sessionError, refresh, auth0Error } = useSession();
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -48,10 +49,20 @@ export default function LoginPage() {
     try {
       await login(email, password);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not sign in.");
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "The app could not reach its server. Check your connection and try again.",
+      );
     } finally {
       setBusy(false);
     }
+  }
+
+  // A 5xx is not a rejected password. Saying "invalid credentials" here — or rendering a form
+  // that cannot possibly succeed — is the misleading failure this page used to have.
+  if (status === "error" && sessionError) {
+    return <Outage info={outageFrom(sessionError)} onRetry={() => refresh()} />;
   }
 
   return (
@@ -69,6 +80,14 @@ export default function LoginPage() {
       {error && (
         <div className="banner" data-tone="bad" role="alert">
           {error}
+        </div>
+      )}
+
+      {auth0Error && (
+        <div className="banner" data-tone="warn" role="status">
+          <div>
+            Single sign-on is unavailable right now. Signing in with your email still works.
+          </div>
         </div>
       )}
 
